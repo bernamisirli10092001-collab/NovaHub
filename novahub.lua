@@ -1,7 +1,16 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaHub v7.3.8                                                ║
+	║  NovaHub v7.3.9                                                ║
 	║  Movement · Target · Visuals · Tools · Map · System            ║
+	╠════════════════════════════════════════════════════════════════╣
+	║  New in v7.3.9                                                 ║
+	║  • Smoother interface changes: picking a color or dragging the ║
+	║    interface size no longer repaints the whole menu each step; ║
+	║    hidden pages catch up right after you let go                ║
+	║  • The feature list re-sorts once after a resize, not on every ║
+	║    step of it                                                  ║
+	║  • Color wheel on phones: the marker now follows the finger    ║
+	║    exactly (it sat a little above it before)                   ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  New in v7.3.8                                                 ║
 	║  • Corners are soft by default (also for old saves that never  ║
@@ -34,6 +43,8 @@
 	║    the active state is a soft tint instead of a bright fill     ║
 	║  • Pinning a side menu opens a small copy of it next to the     ║
 	║    button; opening that menu in the main window closes it       ║
+	║  • Settings > Version history: every version's changes can     ║
+	║    be read inside the script (one tap per version)             ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  New in v7.3.7                                                 ║
 	║  • Hitbox expander (Target): bigger hitboxes, size and         ║
@@ -191,7 +202,7 @@
 ]]
 print("[NovaHub] açılış 1/3: betik başladı")
 local APP_NAME = "NovaHub"
-local VERSION = "v7.3.8"
+local VERSION = "v7.3.9"
 local DATA_VERSION = 6
 local SAVE_FILE = "NovaHub.json"
 -- ─── SERVICES AND SHUTDOWN OF THE PREVIOUS COPY ───
@@ -1349,8 +1360,11 @@ themeBinds[#themeBinds + 1] = { obj = obj, prop = prop, key = key }
 obj[prop] = Theme[key]
 return obj
 end
-function Theme.listen(fn)
+-- obj (optional): while the rainbow is running, the listener is skipped when obj is not on screen
+local themeListenObj = setmetatable({}, { __mode = "k" })
+function Theme.listen(fn, obj)
 themeListeners[#themeListeners + 1] = fn
+themeListenObj[fn] = obj
 return fn
 end
 -- ─── UI TOOLBOX (factories, layout, effects, drag manager) ───
@@ -2039,7 +2053,7 @@ dot = {
 		for i = #G.refs, 1, -1 do
 			local ref = G.refs[i]
 			if alive(ref.obj) then
-				if changed[ref.key] then
+				if changed[ref.key] and not (Theme.rainbowTick and not ref.obj.AbsoluteVisible) then
 					ref.obj[ref.prop] = Theme[ref.key]
 				end
 			else
@@ -2367,7 +2381,7 @@ return true
 end
 paint()
 return true
-end)
+end, g)
 return g
 end
 -- ─── Factories ───
@@ -2631,7 +2645,8 @@ return ring
 end
 -- ─── THEME SWITCHING AND SURFACE TRANSPARENCY ───
 Theme.hue = 0.76 -- current rainbow position (0 to 1)
-function Theme.apply(animate)
+function Theme.apply(animate, rainbow, full)
+Theme.rainbowTick = rainbow == true
 local c = Store.data.custom or {}
 local a = readRgb(c.accent, COLOR_DEFAULTS.accent)
 local b = readRgb(c.bg, COLOR_DEFAULTS.bg)
@@ -2656,6 +2671,12 @@ changed[key] = true
 any = true
 end
 end
+if full then
+for key in pairs(prev) do
+changed[key] = true
+end
+any = true
+end
 if animate then
 Store.queue()
 end
@@ -2665,7 +2686,7 @@ end
 for i = #themeBinds, 1, -1 do
 local bind = themeBinds[i]
 if alive(bind.obj) then
-if changed[bind.key] then
+if changed[bind.key] and not (rainbow and not bind.obj.AbsoluteVisible) then
 if animate then
 tween(bind.obj, 0.12, { [bind.prop] = Theme[bind.key] })
 else
@@ -2677,7 +2698,12 @@ table.remove(themeBinds, i)
 end
 end
 for i = #themeListeners, 1, -1 do
-local ok, keep = pcall(themeListeners[i], changed)
+local fn = themeListeners[i]
+local anchor = themeListenObj[fn]
+if rainbow and anchor and alive(anchor) and not anchor.AbsoluteVisible then
+continue
+end
+local ok, keep = pcall(fn, changed)
 if not ok then
 logWarn("theme listener: " .. tostring(keep))
 table.remove(themeListeners, i)
@@ -2933,7 +2959,7 @@ return false
 end
 paint(false)
 return true
-end)
+end, track_)
 function sw.set(v, silent, animate)
 local nv = v == true
 if nv == state then
@@ -3167,7 +3193,7 @@ return false
 end
 paint()
 return true
-end)
+end, btn)
 function ctl.set(name, silent)
 if not validKey(name) then
 name = cfg.default or "Unknown"
@@ -3339,7 +3365,7 @@ return false
 end
 paint()
 return true
-end)
+end, btn)
 function ctl.data()
 local i = indexOf(ctl.value)
 return i and choices[i][2] or nil
@@ -3618,11 +3644,19 @@ return
 end
 local shift = 0
 if input.UserInputType == Enum.UserInputType.Touch then
+-- Touch positions may leave out the top bar height. The real offset is read from the screen position
+-- of the same touch, so the marker sits exactly under the finger on every device.
+local ml = UserInputService:GetMouseLocation()
+local d = ml.Y - input.Position.Y
+if math.abs(ml.X - input.Position.X) <= 2 and d >= 0 and d <= 90 then
+shift = d
+else
 local inset = GuiService:GetGuiInset().Y
 local top = hit.AbsolutePosition.Y
 local y = input.Position.Y + inset
 if y >= top - 2 and y <= top + hit.AbsoluteSize.Y + 2 then
 shift = inset
+end
 end
 end
 if not apply(pointer(input, shift), true) then
@@ -4190,7 +4224,7 @@ return
 end
 local speed = clamp(tonumber(c.rainbowSpeed) or 100, 10, 400)
 Theme.hue = (Theme.hue + 0.25 / 12 * speed / 100) % 1
-Theme.apply(false)
+Theme.apply(false, true)
 end)
 local function fitWindow()
 local vp = viewport()
@@ -5691,8 +5725,15 @@ end
 end
 flush()
 end
+local relayoutToken = 0
 track(Home.list:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+relayoutToken = relayoutToken + 1
+local mine = relayoutToken
+task.delay(0.15, function()
+if mine == relayoutToken then
 Reg.relayout(false)
+end
+end)
 end))
 function Reg.relayout(resetScroll)
 local q, view = Reg.query, Reg.view
@@ -5760,6 +5801,29 @@ track(SearchClear.MouseButton1Click:Connect(function()
 SearchBox.Text = ""
 end))
 Theme.listen(function()
+if Theme.rainbowTick then
+-- Rainbow tick: only recolor what is on screen, without the full repaint (tweens, counts, pins)
+for id, parts in pairs(chipParts) do
+if Reg.view == id then
+parts.chip.BackgroundColor3 = blendColor(Theme.Accent, Theme.Field, 0.8)
+parts.name.TextColor3 = Theme.Accent
+parts.count.TextColor3 = Theme.Accent
+end
+end
+for _, f in ipairs(Reg.list) do
+if f.kind == "toggle" and f.state and f.stroke and f.stroke.AbsoluteVisible then
+f.stroke.Color = Theme.Accent
+if f.glow then
+f.glow.Color = Theme.Accent
+end
+f.iconBox.BackgroundColor3 = blendColor(Theme.Accent, Theme.Field, 0.78)
+f.title.TextColor3 = Theme.Accent
+elseif f.stroke and f.stroke.AbsoluteVisible then
+f.stroke.Color = Theme.Stroke
+end
+end
+return true
+end
 paintChips()
 for _, f in ipairs(Reg.list) do
 Reg.paint(f)
@@ -6194,8 +6258,17 @@ task.delay(wait, flush)
 end
 end
 end
+local fullToken = 0
 local applyTheme = liveApplier(function()
-Theme.apply(false)
+-- Live step: recolor only what is on screen; a full pass follows once the changes stop
+Theme.apply(false, true)
+fullToken = fullToken + 1
+local mine = fullToken
+task.delay(0.5, function()
+if mine == fullToken then
+Theme.apply(false, false, true)
+end
+end)
 end, 0.14)
 local applyAlpha = liveApplier(function(v)
 Alpha.set(v)
@@ -6207,7 +6280,7 @@ if Win.Visible then
 keepWindowOnScreen()
 end
 Store.queue()
-end, 0.2)
+end, 0.3)
 local sideOpen = false
 local backdrop = New("TextButton", {
 Name = "SideBackdrop",
@@ -6335,7 +6408,7 @@ return false
 end
 paintTabs()
 return true
-end)
+end, drawer)
 local scLayout = Pages.scroll(bodies.layout)
 local gLayout = Pages.group(scLayout, 1)
 local langChoices = {}
@@ -6781,8 +6854,211 @@ end)
 Controls.buttonRow(gDiag, T("Copy diagnostics report", "Tanılama raporunu kopyala"), function()
 App.copyDiagnostics()
 end)
+
+-- Version history page: the entries come from the notes at the top of this file
+do
+local CHANGELOG = {
+{ "v7.3.9", {
+[==[Smoother interface changes: picking a color or dragging the interface size no longer repaints the whole menu each step; hidden pages catch up right after you let go]==],
+[==[The feature list re-sorts once after a resize, not on every step of it]==],
+[==[Color wheel on phones: the marker now follows the finger exactly (it sat a little above it before)]==],
+} },
+{ "v7.3.8", {
+[==[Corners are soft by default (also for old saves that never picked a style); Reset appearance returns to soft]==],
+[==[Footer: the unload button fits its label in every language and no longer overlaps the pin button]==],
+[==[Multi Teleport to Parts now follows Smooth teleport (it always jumped); new "Parts" row in Customize > Teleport]==],
+[==[Customize: keep facing, land higher, stop momentum, teleport message, target leave/respawn alerts, unload confirmation (7 new settings)]==],
+[==[Rainbow interface color by default, with a speed slider (Settings > Colors); picking an accent color turns it off]==],
+[==[Neon edges glow much brighter: wider halo, stronger resting light, new Neon strength slider (Effects)]==],
+[==[New sounds: soft tick for clicks, rising chime for ok, even pair for warnings, falling pair for errors]==],
+[==[Cards with many options now fold the extra ones behind an "Advanced (n)" row: ESP 21 > 7 shown, Server Position 9 > 3, Aimbot and Silent Aim hitbox. Values still save and apply]==],
+[==[Feature badges are one emoji each (cards and pinned buttons); no drawn icon or letters are used for features any more]==],
+[==[Fixed: rectangles instead of arrows. Card expand arrows, run and menu arrows, Advanced row, update button and the first-run guide no longer use text symbols]==],
+[==[Home category rail redesigned: framed panel, icon, name and count on every chip, hover effect; the selection bar no longer runs into the text]==],
+[==[Pinned buttons (phones): emoji and name always readable, the active state is a soft tint instead of a bright fill]==],
+[==[Pinning a side menu opens a small copy of it next to the button; opening that menu in the main window closes it]==],
+[==[Settings > Version history: every version's changes can be read inside the script (one tap per version)]==],
+} },
+{ "v7.3.7", {
+[==[Hitbox expander (Target): bigger hitboxes, size and see-through settings, restored when turned off]==],
+[==[Hitbox body parts: center, head, torso, arms, legs, all]==],
+[==[Unload: labeled footer button and a Settings button; emoji boxes fixed (text icons by default, emoji optional)]==],
+[==[Drawn UI icons replace every emoji: feature cards, buttons, page titles, toasts and the header. They follow the accent color and stay sharp at any size; no images are used]==],
+[==[Text can carry an icon: {i:name}Label (internal marker)]==],
+[==[Removed the emoji icon-style setting and the emoji filter]==],
+} },
+{ "v7.3.6", {
+[==[Fixed: text boxes in options kicked you out in 2 columns]==],
+[==[Merged cards: servers, checkpoints, part target, auto teleport, undo, target status, distance measure]==],
+[==[Aimbot and Silent Aim rewritten, [BETA] tag removed]==],
+[==[Color wheel for accent and background colors]==],
+[==[Interface settings moved to a side menu: layout, colors, effects. New: corner style, animations, reset appearance]==],
+[==[Smoother color, size and transparency changes]==],
+[==[Less stutter when dragging sliders: reused click sound, save waits for calm, lighter neon, one undo step per drag]==],
+[==[Fixed: lag while changing option sliders. The feature is told 15 times a second at most, saving is merged]==],
+[==[Framed interface: page bars, inputs, headings, footer and a plate behind pages, so empty areas are never bare]==],
+[==[Transparency never touches text; text areas stay solid enough to read on a see-through window]==],
+[==[Staged loading screen: six steps with a checklist, bar, percent and tips; steps play even on fast starts]==],
+[==[Profile page (tap the N logo): avatar, username, game, server, session; the status card left the home list]==],
+[==[Header shows @username under the title]==],
+[==[First-start setup guide: language choice and a short tour, shown once (Settings can show it again)]==],
+} },
+{ "v7.3.5", {
+[==[Square corners across the whole interface]==],
+} },
+{ "v7.3.4", {
+[==[One ESP for players and parts, with new options]==],
+[==[Use all parts and multi teleport to parts]==],
+} },
+{ "v7.3.3", {
+[==[Fixed "Delete all saved data" failing on settings]==],
+} },
+{ "v7.3.2", {
+[==[Light rings are back on switches, cards, sliders, pins]==],
+[==[Switches play a different sound for on and off]==],
+} },
+{ "v7.3.1", {
+[==[Full-screen loading screen in one language (min 4 s)]==],
+[==[On-screen clicker button is optional, off by default]==],
+[==[Neon knob on sliders, neon switch halo, button hover]==],
+[==[Removed the light rings added in v7.3.0]==],
+[==[Click sounds on by default for new setups]==],
+[==[Fixed a startup error (too many local variables)]==],
+} },
+{ "v7.3.0", {
+[==[Light rings on switches, cards, sliders, pins]==],
+[==[Slider glows while dragged and bursts on release]==],
+} },
+{ "v7.2.9", {
+[==[Pinned buttons drag and keep their place]==],
+[==[Neon edges with a sliding light (Settings)]==],
+} },
+{ "v7.2.8", {
+[==[Recordings are kept per game]==],
+[==[Delete all data clears every module, reports failures]==],
+} },
+{ "v7.2.7", {
+[==[Removed the "tap anywhere on phones" option]==],
+} },
+{ "v7.2.6", {
+[==[Full code audit: logic, leak and layout fixes]==],
+[==[Wide list, chips, settings load, phone clicker]==],
+} },
+{ "v7.2.5", {
+[==[Event log page in System: joins, toggles, teleports]==],
+[==[Newest first, copy all, tap-twice clear, filters]==],
+} },
+{ "v7.2.4", {
+[==[Part ESP: name and box follow the part outline on screen]==],
+} },
+{ "v7.2.3", {
+[==[Part ESP name tags are unlimited (0 = unlimited)]==],
+[==[Highlights go to the nearest 31 parts (engine limit)]==],
+} },
+{ "v7.2.2", {
+[==[Distance measure is a tap tool again: each tap marks a spot]==],
+} },
+{ "v7.2.1", {
+[==[Part target and distance measure open as side pages]==],
+[==[Part info page; red line to the selected player]==],
+} },
+{ "v7.2.0", {
+[==[Header: settings, minimize and close on the right]==],
+[==[Purple glow at the top, section icons, larger card titles]==],
+} },
+{ "v7.1.9", {
+[==[Selected category: tinted fill and accent bar]==],
+} },
+{ "v7.1.8", {
+[==[Wide window: feature cards sit in two columns]==],
+[==[Script status card at the top of the list]==],
+} },
+{ "v7.1.7", {
+[==[Active feature cards get a soft accent glow]==],
+[==[Key bindings look like keycaps and follow the theme]==],
+} },
+{ "v7.1.6", {
+[==[Appearance: pick the accent and background color yourself]==],
+[==[Faster, snappier animations (one speed setting)]==],
+[==[Rounder cards and accent section headers]==],
+} },
+{ "v7.1.5", {
+[==[Layout: categories on the left, feature list on the right]==],
+} },
+{ "v7.1.4", {
+[==[Join by ID: paste a Job ID to join that server (System)]==],
+[==[Recent joins with one-tap rejoin]==],
+} },
+{ "v7.1.3", {
+[==[Whitelist: skipped by targeting, teleports and ESP]==],
+[==[Target lists page: favourite targets and a whitelist]==],
+[==[Recorder: chain takes, cut the start or end of a take]==],
+[==[Restore settings from the .bak file (Settings > Saving)]==],
+} },
+{ "v7.1.2", {
+[==[Distance measure: tap two points, see total, horizontal and vertical distance in studs (Visuals, Clear button too) Fixed in v7.1.1]==],
+[==[Window settings load on the first read (one read, not two)]==],
+[==[Unreadable saves are copied to .bak before replacement]==],
+[==[Removed an unused helper]==],
+} },
+{ "v7.1.0", {
+[==[Server position: ghost where the server probably has you (ping-based estimate), pull-back detection, distance warning]==],
+[==[Guide covers Recorder, Coordinates and Server position]==],
+} },
+{ "v7.0.0 and earlier", {
+[==[Help guide, Recorder, Freecam wheel and two-finger swipe]==],
+[==[Checkpoints: camera spots, freecam preview, bring character]==],
+[==[Notification log in Settings, animated transitions]==],
+[==[Page-based UI, sliders, favorites, search, category tabs]==],
+[==[Languages: English / Türkçe (Settings > Language)]==],
+[==[Saves from earlier versions keep working]==],
+[==[Re-running the script cleanly closes the previous copy]==],
+[==[Shortcut: Right Shift (PC) · Round "N" button (mobile/PC)]==],
+} },
+}
+
+local cp = Pages.create("changelog", T("{i:history}Version history", "{i:history}Sürüm geçmişi"))
+local csc = Pages.scroll(cp.body)
+caption({
+Text = T("Tap a version to read what changed (notes are in English)", "Değişiklikleri okumak için sürüme dokun (notlar İngilizce)"),
+Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 0, TextWrapped = true, TextSize = 10,
+}, csc)
+for i, ver in ipairs(CHANGELOG) do
+local g = Pages.group(csc, i)
+local isOpen = i == 1
+local head = Make.button({
+Size = UDim2.new(1, 0, 0, 28), Text = "", BackgroundColor3 = Theme.Card, TextColor3 = Theme.Text,
+Font = Enum.Font.GothamBold, TextSize = 12, LayoutOrder = 0,
+}, g)
+Corner(head, 7)
+Theme.bind(head, "BackgroundColor3", "Card")
+Theme.bind(head, "TextColor3", "Accent")
+local body = Make.frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, g)
+List(body, 3)
+Pad(body, 2, 4, 6, 4)
+for k, line in ipairs(ver[2]) do
+Make.label({
+Text = "•  " .. line, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+TextSize = 11, LayoutOrder = k,
+}, body)
+end
+local function paint()
+head.Text = (isOpen and "-  " or "+  ") .. ver[1]
+body.Visible = isOpen
+end
+paint()
+track(head.MouseButton1Click:Connect(function()
+isOpen = not isOpen
+paint()
+end))
+end
+end
 Pages.title(sc, T("  RESET", "  SIFIRLAMA"), 11)
 local gReset = Pages.group(sc, 12)
+Controls.buttonRow(gReset, T("Version history", "Sürüm geçmişi"), function()
+App.openPage("changelog")
+end)
 local resetBtn = Controls.buttonRow(gReset, T("Reset all features", "Tüm özellikleri sıfırla"), nil)
 Pages.armed(resetBtn, T("Everything will be reset", "Hepsi sıfırlanacak"), function()
 for _, f in ipairs(Reg.list) do
@@ -12295,7 +12571,7 @@ return false
 end
 paintPresets()
 return true
-end)
+end, presetRow)
 local jitterCtl = Controls.numberRow(gSet, {
 name = T("Random offset (px)", "Rastgele sapma (px)"),
 min = 0,
