@@ -1,0 +1,817 @@
+--[[
+	YT Player v0.4 (single file, no server)
+	Search YouTube, pick a video, watch it with sound inside Roblox.
+
+	How it works: the script asks YouTube for the video's direct stream links the same way the YouTube app
+	for Apple Vision Pro does (the "VISIONOS" client), downloads the picture and the sound as two small
+	files, and plays them together in two VideoFrames that are kept in sync.
+
+	Needs an executor with: request / http_request, writefile, isfile, getcustomasset.
+	YouTube changes things from time to time. If playback stops working, tap the clipboard button that
+	appears next to the error and send that text to the developer.
+]]
+
+-- ─── Settings (CLIENT is the part that may need a new value when YouTube changes) ───
+local CONFIG = {
+	FOLDER = "YTPlayer", -- executor workspace folder for the downloaded files
+	MAX_MINUTES = 15, -- longer videos are refused (the whole video is downloaded first)
+	MAX_HEIGHT = 360, -- picture height: 360 keeps the download small
+	CHUNK = 2 * 1024 * 1024, -- bytes per download request
+	RETRIES = 2,
+	WEB_VERSION = "2.20260901.00.00", -- used for search only
+}
+
+local CLIENT = {
+	id = 101,
+	userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+	context = {
+		clientName = "VISIONOS",
+		clientVersion = "1.02",
+		deviceMake = "Apple",
+		deviceModel = "RealityDevice17,1",
+		osName = "visionOS",
+		osVersion = "26.5.23O471",
+	},
+}
+
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+-- Re-running the script closes the previous copy
+if _G.YTPlayerCleanup then
+	pcall(_G.YTPlayerCleanup)
+end
+
+-- ─── Executor functions ───
+local env = (getgenv and getgenv()) or _G
+local httpRequest = (env.syn and env.syn.request) or (env.http and env.http.request) or env.http_request or env.request
+local assetOf = env.getcustomasset or env.getsynasset
+local missing = {}
+if not httpRequest then
+	missing[#missing + 1] = "request"
+end
+if not env.writefile then
+	missing[#missing + 1] = "writefile"
+end
+if not env.isfile then
+	missing[#missing + 1] = "isfile"
+end
+if not assetOf then
+	missing[#missing + 1] = "getcustomasset"
+end
+local executorName = "unknown"
+if env.identifyexecutor then
+	local ok, name = pcall(env.identifyexecutor)
+	if ok and name then
+		executorName = tostring(name)
+	end
+end
+
+local State = { visitorData = nil }
+
+-- ─── Helpers ───
+local function new(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function formatTime(sec)
+	sec = math.max(0, math.floor(sec or 0))
+	return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+local function decode(body)
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, body)
+	if ok and type(data) == "table" then
+		return data
+	end
+	return nil
+end
+
+-- Returns the response table, or nil and a message
+local function http(method, url, headers, body)
+	local ok, res = pcall(httpRequest, { Url = url, Method = method, Headers = headers, Body = body })
+	if not ok then
+		return nil, "request failed: " .. tostring(res)
+	end
+	if type(res) ~= "table" then
+		return nil, "no answer"
+	end
+	return res
+end
+
+local function runsText(t)
+	if type(t) ~= "table" then
+		return ""
+	end
+	if t.simpleText then
+		return tostring(t.simpleText)
+	end
+	if type(t.runs) == "table" then
+		local out = {}
+		for _, r in ipairs(t.runs) do
+			out[#out + 1] = tostring(r.text or "")
+		end
+		return table.concat(out)
+	end
+	return ""
+end
+
+local function clockToSeconds(text)
+	local total = 0
+	for part in string.gmatch(text, "%d+") do
+		total = total * 60 + tonumber(part)
+	end
+	return total
+end
+
+-- ─── YouTube: search ───
+local function search(query)
+	local body = HttpService:JSONEncode({
+		context = { client = { clientName = "WEB", clientVersion = CONFIG.WEB_VERSION, hl = "en", gl = "US" } },
+		query = query,
+		params = "EgIQAQ==", -- videos only
+	})
+	local res, err = http("POST", "https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+		["Content-Type"] = "application/json",
+		["User-Agent"] = CLIENT.userAgent,
+		["X-YouTube-Client-Name"] = "1",
+		["X-YouTube-Client-Version"] = CONFIG.WEB_VERSION,
+		["Origin"] = "https://www.youtube.com",
+	}, body)
+	if not res then
+		return nil, err
+	end
+	if res.StatusCode ~= 200 then
+		return nil, "search answered HTTP " .. tostring(res.StatusCode), tostring(res.Body):sub(1, 300)
+	end
+	local data = decode(res.Body)
+	if not data then
+		return nil, "search answer could not be read", tostring(res.Body):sub(1, 300)
+	end
+	if data.responseContext and data.responseContext.visitorData then
+		State.visitorData = data.responseContext.visitorData
+	end
+
+	local results, seen = {}, {}
+	local function walk(node, depth)
+		if type(node) ~= "table" or depth > 16 or #results >= 15 then
+			return
+		end
+		local vr = node.videoRenderer
+		if type(vr) == "table" and vr.videoId and not seen[vr.videoId] and vr.lengthText then
+			seen[vr.videoId] = true
+			results[#results + 1] = {
+				id = vr.videoId,
+				title = runsText(vr.title),
+				channel = runsText(vr.ownerText or vr.longBylineText),
+				duration = clockToSeconds(runsText(vr.lengthText)),
+			}
+		end
+		for key, child in pairs(node) do
+			if type(child) == "table" and key ~= "videoRenderer" then
+				walk(child, depth + 1)
+			end
+		end
+	end
+	walk(data, 0)
+	return results
+end
+
+-- ─── YouTube: stream links ───
+local function pickFormats(formats)
+	local function best(list, rank)
+		table.sort(list, rank)
+		return list[1]
+	end
+	for _, family in ipairs({ { "webm", "video/webm", "audio/webm" }, { "mp4", "video/mp4", "audio/mp4" } }) do
+		local videos, audios = {}, {}
+		for _, f in ipairs(formats) do
+			local mime = tostring(f.mimeType or "")
+			if f.url and f.height and string.find(mime, "^" .. family[2]) and not string.find(mime, "av01", 1, true) then
+				videos[#videos + 1] = f
+			elseif f.url and string.find(mime, "^" .. family[3]) then
+				audios[#audios + 1] = f
+			end
+		end
+		if #videos > 0 and #audios > 0 then
+			local v = best(videos, function(a, b)
+				local aOk, bOk = a.height <= CONFIG.MAX_HEIGHT, b.height <= CONFIG.MAX_HEIGHT
+				if aOk ~= bOk then
+					return aOk
+				end
+				if aOk then
+					return a.height > b.height
+				end
+				return a.height < b.height
+			end)
+			local a = best(audios, function(x, y)
+				return math.abs((x.bitrate or 0) - 96000) < math.abs((y.bitrate or 0) - 96000)
+			end)
+			return { container = family[1], video = v, audio = a }
+		end
+	end
+	return nil
+end
+
+-- Returns { container, video, audio, seconds, title } or nil, message, details
+local function fetchStreams(videoId)
+	local clientBlock = {}
+	for k, v in pairs(CLIENT.context) do
+		clientBlock[k] = v
+	end
+	clientBlock.hl, clientBlock.gl = "en", "US"
+	clientBlock.visitorData = State.visitorData
+	local body = HttpService:JSONEncode({
+		context = { client = clientBlock },
+		videoId = videoId,
+		contentCheckOk = true,
+		racyCheckOk = true,
+	})
+	local headers = {
+		["Content-Type"] = "application/json",
+		["User-Agent"] = CLIENT.userAgent,
+		["X-YouTube-Client-Name"] = tostring(CLIENT.id),
+		["X-YouTube-Client-Version"] = CLIENT.context.clientVersion,
+		["Origin"] = "https://www.youtube.com",
+	}
+	if State.visitorData then
+		headers["X-Goog-Visitor-Id"] = State.visitorData
+	end
+	local res, err = http("POST", "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", headers, body)
+	if not res then
+		return nil, err
+	end
+	if res.StatusCode ~= 200 then
+		return nil, "YouTube answered HTTP " .. tostring(res.StatusCode), tostring(res.Body):sub(1, 300)
+	end
+	local data = decode(res.Body)
+	if not data then
+		return nil, "YouTube's answer could not be read", tostring(res.Body):sub(1, 300)
+	end
+	local ps = data.playabilityStatus
+	if not ps or ps.status ~= "OK" then
+		local why = ps and (ps.reason or ps.status) or "no answer"
+		return nil, "YouTube refused this video: " .. tostring(why), HttpService:JSONEncode(ps or {}):sub(1, 300)
+	end
+	local sd = data.streamingData
+	local formats = sd and sd.adaptiveFormats
+	if type(formats) ~= "table" then
+		return nil, "YouTube sent no stream list", tostring(res.Body):sub(1, 200)
+	end
+	local picked = pickFormats(formats)
+	if not picked then
+		return nil, "no usable direct streams (YouTube may have changed)", "formats: " .. #formats
+	end
+	local details = data.videoDetails or {}
+	picked.seconds = tonumber(details.lengthSeconds) or 0
+	picked.title = details.title or videoId
+	return picked
+end
+
+-- ─── Interface ───
+local parentGui = (env.gethui and env.gethui()) or game:GetService("CoreGui")
+local gui = new("ScreenGui", { Name = "YTPlayer", ResetOnSpawn = false, DisplayOrder = 900 }, parentGui)
+
+local BG, CARD, FIELD, TEXT, DIM, ACCENT = Color3.fromRGB(18, 18, 24), Color3.fromRGB(28, 28, 38), Color3.fromRGB(38, 38, 52), Color3.fromRGB(235, 235, 245), Color3.fromRGB(150, 150, 170), Color3.fromRGB(255, 70, 90)
+
+local win = new("Frame", {
+	Size = UDim2.fromOffset(420, 560),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	BackgroundColor3 = BG,
+	BorderSizePixel = 0,
+	Active = true,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, win)
+new("UIStroke", { Color = ACCENT, Thickness = 1, Transparency = 0.4 }, win)
+
+-- Phones are small: the whole window shrinks to fit the screen
+local fit = new("UIScale", {}, win)
+local function refit()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	fit.Scale = math.clamp(math.min((vp.X - 20) / 420, (vp.Y - 20) / 560), 0.45, 1)
+end
+refit()
+
+local function label(props, parent)
+	local base = { BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left }
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	return new("TextLabel", base, parent)
+end
+
+local function button(text, props, parent)
+	local base = { BackgroundColor3 = FIELD, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = TEXT, Text = text, AutoButtonColor = true }
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	local b = new("TextButton", base, parent)
+	new("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
+	return b
+end
+
+-- Title bar (drag to move)
+local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = CARD, BorderSizePixel = 0 }, win)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, bar)
+label({ Text = "▶  YT Player", Font = Enum.Font.GothamBold, TextSize = 14, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -96, 1, 0) }, bar)
+local closeBtn = button("✕", { Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, -32, 0, 5), BackgroundColor3 = ACCENT }, bar)
+local modeBtn = button("🎬", { Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, -64, 0, 5) }, bar)
+
+do
+	local dragging, startPos, startInput
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, startPos, startInput = true, win.Position, input.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startInput
+			win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+end
+
+-- Search row
+local box = new("TextBox", {
+	Size = UDim2.new(1, -92, 0, 32),
+	Position = UDim2.fromOffset(10, 42),
+	BackgroundColor3 = FIELD,
+	BorderSizePixel = 0,
+	Font = Enum.Font.Gotham,
+	TextSize = 13,
+	TextColor3 = TEXT,
+	PlaceholderText = "Search YouTube...",
+	PlaceholderColor3 = DIM,
+	Text = "",
+	ClearTextOnFocus = false,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, win)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, box)
+new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, box)
+local searchBtn = button("Search", { Size = UDim2.fromOffset(72, 32), Position = UDim2.new(1, -82, 0, 42), BackgroundColor3 = ACCENT }, win)
+
+-- Picture (16:9) and the hidden audio player
+local frame = new("Frame", { Size = UDim2.new(1, -20, 0, 214), Position = UDim2.fromOffset(10, 82), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ClipsDescendants = true }, win)
+new("UICorner", { CornerRadius = UDim.new(0, 8) }, frame)
+local pic = new("VideoFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Looped = false, Volume = 0, Playing = false }, frame)
+local note = label({ Text = "", Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = DIM, TextSize = 15, ZIndex = 3 }, frame)
+local audioFrame = new("VideoFrame", { Size = UDim2.fromOffset(2, 2), BackgroundTransparency = 1, Looped = false, Volume = 1, Playing = false, ZIndex = 0 }, frame)
+local snd = new("Sound", { Volume = 1, Looped = false }, gui)
+
+-- Controls
+local timeLabel = label({ Text = "0:00 / 0:00", Position = UDim2.fromOffset(10, 302), Size = UDim2.fromOffset(110, 20), TextColor3 = DIM }, win)
+local backBtn = button("⏪ 10", { Size = UDim2.fromOffset(56, 28), Position = UDim2.fromOffset(124, 298) }, win)
+local playBtn = button("⏯", { Size = UDim2.fromOffset(56, 28), Position = UDim2.fromOffset(184, 298), BackgroundColor3 = ACCENT }, win)
+local fwdBtn = button("10 ⏩", { Size = UDim2.fromOffset(56, 28), Position = UDim2.fromOffset(244, 298) }, win)
+local volDown = button("🔉", { Size = UDim2.fromOffset(34, 28), Position = UDim2.fromOffset(308, 298) }, win)
+local volLabel = label({ Text = "100%", Position = UDim2.fromOffset(344, 302), Size = UDim2.fromOffset(40, 20), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = DIM }, win)
+local volUp = button("🔊", { Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(382, 298) }, win)
+
+local status = label({ Text = "", Position = UDim2.fromOffset(10, 332), Size = UDim2.new(1, -56, 0, 32), TextColor3 = DIM, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top }, win)
+local errBtn = button("📋", { Size = UDim2.fromOffset(34, 28), Position = UDim2.new(1, -44, 0, 334), Visible = false }, win)
+
+-- Results list
+local list = new("ScrollingFrame", {
+	Size = UDim2.new(1, -20, 1, -378),
+	Position = UDim2.fromOffset(10, 368),
+	BackgroundColor3 = CARD,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, win)
+new("UICorner", { CornerRadius = UDim.new(0, 8) }, list)
+new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 8) }, list)
+
+-- ─── Status and error report ───
+local lastError = ""
+
+local function setStatus(text)
+	status.Text = text
+end
+
+local function fail(message, details)
+	setStatus("Error: " .. tostring(message))
+	lastError = string.format(
+		"YTPlayer v0.4 | executor: %s | client: %s %s\n%s\n%s",
+		executorName,
+		CLIENT.context.clientName,
+		CLIENT.context.clientVersion,
+		tostring(message),
+		tostring(details or "")
+	)
+	errBtn.Visible = true
+end
+
+local clip = env.setclipboard or env.toclipboard or env.set_clipboard
+errBtn.MouseButton1Click:Connect(function()
+	if clip and pcall(clip, lastError) then
+		setStatus("Error info copied. Send it to the developer.")
+	else
+		setStatus(lastError)
+	end
+end)
+
+-- ─── Audio player: a VideoFrame first, a Sound as the fallback ───
+local audio = nil -- the active audio player, or nil
+local hasPicture = false
+local volume = 1
+
+local function waitFor(test, seconds)
+	local waited = 0
+	while not test() and waited < seconds do
+		task.wait(0.25)
+		waited = waited + 0.25
+	end
+	return test()
+end
+
+local function makeAudio(asset)
+	audioFrame.Video = asset
+	if waitFor(function()
+		return audioFrame.IsLoaded
+	end, 10) then
+		return {
+			set = function(p)
+				audioFrame.Playing = p
+			end,
+			playing = function()
+				return audioFrame.Playing
+			end,
+			pos = function()
+				return audioFrame.TimePosition
+			end,
+			seek = function(t)
+				audioFrame.TimePosition = t
+			end,
+			len = function()
+				return audioFrame.TimeLength
+			end,
+			vol = function(v)
+				audioFrame.Volume = v
+			end,
+		}
+	end
+	audioFrame.Video = ""
+	snd.SoundId = asset
+	if waitFor(function()
+		return snd.IsLoaded
+	end, 10) then
+		return {
+			set = function(p)
+				if p then
+					snd:Play()
+				else
+					snd:Pause()
+				end
+			end,
+			playing = function()
+				return snd.IsPlaying
+			end,
+			pos = function()
+				return snd.TimePosition
+			end,
+			seek = function(t)
+				snd.TimePosition = t
+			end,
+			len = function()
+				return snd.TimeLength
+			end,
+			vol = function(v)
+				snd.Volume = v
+			end,
+		}
+	end
+	return nil
+end
+
+-- ─── Download ───
+local currentFiles = {}
+local audioOnly = false
+local playToken = 0 -- a newer pick cancels the older one
+
+local function removeFiles()
+	for _, path in ipairs(currentFiles) do
+		if env.delfile then
+			pcall(env.delfile, path)
+		end
+	end
+	currentFiles = {}
+end
+
+local function stopPlayback()
+	if audio then
+		pcall(audio.set, false)
+	end
+	audio = nil
+	pic.Playing = false
+	pic.Video = ""
+	audioFrame.Playing = false
+	audioFrame.Video = ""
+	snd:Stop()
+	snd.SoundId = ""
+	hasPicture = false
+	note.Text = ""
+	removeFiles()
+end
+
+-- Returns true, or nil and a message
+local function download(fmt, path, title, alive)
+	if env.isfile(path) then
+		return true
+	end
+	local size = tonumber(fmt.contentLength) or tonumber(string.match(fmt.url, "[?&]clen=(%d+)"))
+	if not size then
+		return nil, "unknown file size"
+	end
+	local headers = { ["User-Agent"] = CLIENT.userAgent }
+	local parts, got = {}, 0
+	while got < size do
+		if not alive() then
+			return nil, "cancelled"
+		end
+		local stop = math.min(size - 1, got + CONFIG.CHUNK - 1)
+		local url = fmt.url .. "&range=" .. got .. "-" .. stop
+		local body, code = nil, "?"
+		for _ = 1, CONFIG.RETRIES + 1 do
+			local res = http("GET", url, headers)
+			if res then
+				code = res.StatusCode
+				if (code == 200 or code == 206) and type(res.Body) == "string" and #res.Body > 0 then
+					body = res.Body
+					break
+				end
+			end
+			task.wait(0.5)
+		end
+		if not body then
+			return nil, string.format("download refused (HTTP %s) at %d%%", tostring(code), math.floor(got / size * 100))
+		end
+		parts[#parts + 1] = body
+		got = got + #body
+		setStatus(string.format("%s  %d%%", title, math.min(100, math.floor(got / size * 100))))
+	end
+	if env.makefolder and env.isfolder and not env.isfolder(CONFIG.FOLDER) then
+		pcall(env.makefolder, CONFIG.FOLDER)
+	end
+	local ok, err = pcall(env.writefile, path, table.concat(parts))
+	if not ok then
+		return nil, "could not save the file: " .. tostring(err)
+	end
+	return true
+end
+
+-- ─── Playback ───
+local function playVideo(item)
+	playToken = playToken + 1
+	local mine = playToken
+	local function alive()
+		return mine == playToken
+	end
+	stopPlayback()
+	errBtn.Visible = false
+	setStatus("Looking up: " .. item.title)
+
+	task.spawn(function()
+		local streams, err, details = fetchStreams(item.id)
+		if not alive() then
+			return
+		end
+		if not streams then
+			fail(err, details)
+			return
+		end
+		if streams.seconds > CONFIG.MAX_MINUTES * 60 then
+			fail(string.format("this video is longer than %d minutes", CONFIG.MAX_MINUTES))
+			return
+		end
+
+		local ext = streams.container
+		local audioPath = CONFIG.FOLDER .. "/" .. item.id .. "_a." .. ext
+		local videoPath = CONFIG.FOLDER .. "/" .. item.id .. "_v." .. ext
+		currentFiles = { audioPath }
+
+		local ok, dlErr = download(streams.audio, audioPath, "Downloading sound", alive)
+		if not alive() then
+			return
+		end
+		if not ok then
+			fail(dlErr, "audio itag " .. tostring(streams.audio.itag))
+			return
+		end
+		if not audioOnly then
+			currentFiles[2] = videoPath
+			ok, dlErr = download(streams.video, videoPath, "Downloading picture", alive)
+			if not alive() then
+				return
+			end
+			if not ok then
+				fail(dlErr, "video itag " .. tostring(streams.video.itag))
+				return
+			end
+		end
+
+		setStatus("Opening...")
+		local okAsset, audioAsset = pcall(assetOf, audioPath)
+		if not okAsset then
+			fail("could not open the sound file", tostring(audioAsset))
+			return
+		end
+		local player = makeAudio(audioAsset)
+		if not alive() then
+			return
+		end
+		if not player then
+			fail("the sound file would not load (format not supported by this executor)", "container " .. ext)
+			return
+		end
+
+		hasPicture = false
+		if not audioOnly then
+			local okVideo, videoAsset = pcall(assetOf, videoPath)
+			if okVideo then
+				pic.Video = videoAsset
+				hasPicture = waitFor(function()
+					return pic.IsLoaded
+				end, 10)
+			end
+			if not alive() then
+				return
+			end
+		end
+
+		audio = player
+		audio.vol(volume)
+		pic.Volume = 0
+		audio.seek(0)
+		if hasPicture then
+			pic.TimePosition = 0
+			pic.Playing = true
+			note.Text = ""
+		else
+			note.Text = audioOnly and "🎵  Audio only" or "🎵  Sound only (the picture would not load)"
+		end
+		audio.set(true)
+		setStatus("▶ " .. item.title)
+	end)
+end
+
+-- ─── Results ───
+local function showResults(results)
+	for _, child in ipairs(list:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	for i, item in ipairs(results) do
+		local row = button("", { Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = FIELD, LayoutOrder = i }, list)
+		label({
+			Text = item.title,
+			Size = UDim2.new(1, -12, 0, 24),
+			Position = UDim2.fromOffset(8, 2),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Font = Enum.Font.GothamBold,
+		}, row)
+		label({
+			Text = (item.channel ~= "" and item.channel or "?") .. "  ·  " .. formatTime(item.duration),
+			Size = UDim2.new(1, -12, 0, 16),
+			Position = UDim2.fromOffset(8, 26),
+			TextSize = 11,
+			TextColor3 = DIM,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, row)
+		row.MouseButton1Click:Connect(function()
+			playVideo(item)
+		end)
+	end
+end
+
+local function runSearch()
+	local query = box.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	if query == "" then
+		return
+	end
+	errBtn.Visible = false
+	setStatus("Searching...")
+	task.spawn(function()
+		local results, err, details = search(query)
+		if not results then
+			fail(err, details)
+			return
+		end
+		showResults(results)
+		if #results == 0 then
+			setStatus("No results")
+		else
+			setStatus(#results .. " results - tap one to play")
+		end
+	end)
+end
+
+searchBtn.MouseButton1Click:Connect(runSearch)
+box.FocusLost:Connect(function(enter)
+	if enter then
+		runSearch()
+	end
+end)
+
+-- ─── Controls ───
+local function setPlaying(want)
+	if not audio then
+		return
+	end
+	audio.set(want)
+	if hasPicture then
+		pic.Playing = want
+	end
+end
+
+playBtn.MouseButton1Click:Connect(function()
+	if audio then
+		setPlaying(not audio.playing())
+	end
+end)
+
+local function seek(delta)
+	if not audio then
+		return
+	end
+	local t = math.clamp(audio.pos() + delta, 0, math.max(0, audio.len() - 0.5))
+	audio.seek(t)
+	if hasPicture then
+		pic.TimePosition = t
+	end
+end
+backBtn.MouseButton1Click:Connect(function()
+	seek(-10)
+end)
+fwdBtn.MouseButton1Click:Connect(function()
+	seek(10)
+end)
+
+local function changeVolume(delta)
+	volume = math.clamp(math.floor((volume + delta) * 10 + 0.5) / 10, 0, 2)
+	volLabel.Text = math.floor(volume * 100 + 0.5) .. "%"
+	if audio then
+		audio.vol(volume)
+	end
+end
+volDown.MouseButton1Click:Connect(function()
+	changeVolume(-0.1)
+end)
+volUp.MouseButton1Click:Connect(function()
+	changeVolume(0.1)
+end)
+
+modeBtn.MouseButton1Click:Connect(function()
+	audioOnly = not audioOnly
+	modeBtn.Text = audioOnly and "🎵" or "🎬"
+	setStatus(audioOnly and "Audio only: faster and uses less data (applies to the next video)" or "Picture and sound (applies to the next video)")
+end)
+
+-- Keeps the picture in step with the sound, and shows the time
+local lastSync = 0
+local clock = RunService.Heartbeat:Connect(function()
+	refit()
+	if not audio then
+		return
+	end
+	timeLabel.Text = formatTime(audio.pos()) .. " / " .. formatTime(audio.len())
+	if hasPicture and os.clock() - lastSync > 0.5 then
+		lastSync = os.clock()
+		if math.abs(audio.pos() - pic.TimePosition) > 0.35 then
+			pic.TimePosition = audio.pos()
+		end
+	end
+end)
+
+local function unload()
+	clock:Disconnect()
+	stopPlayback()
+	snd:Destroy()
+	gui:Destroy()
+	_G.YTPlayerCleanup = nil
+end
+_G.YTPlayerCleanup = unload
+closeBtn.MouseButton1Click:Connect(unload)
+
+if #missing > 0 then
+	fail("your executor is missing: " .. table.concat(missing, ", "), "executor: " .. executorName)
+else
+	setStatus("Type a song or video name and press Search")
+end
