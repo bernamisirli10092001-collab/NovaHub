@@ -1,7 +1,39 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaHub v7.3.7                                                ║
+	║  NovaHub v7.3.8                                                ║
 	║  Movement · Target · Visuals · Tools · Map · System            ║
+	╠════════════════════════════════════════════════════════════════╣
+	║  New in v7.3.8                                                 ║
+	║  • Corners are soft by default (also for old saves that never  ║
+	║    picked a style); Reset appearance returns to soft           ║
+	║  • Footer: the unload button fits its label in every           ║
+	║    language and no longer overlaps the pin button              ║
+	║  • Multi Teleport to Parts now follows Smooth teleport (it     ║
+	║    always jumped); new "Parts" row in Customize > Teleport     ║
+	║  • Customize: keep facing, land higher, stop momentum,         ║
+	║    teleport message, target leave/respawn alerts, unload       ║
+	║    confirmation (7 new settings)                               ║
+	║  • Rainbow interface color by default, with a speed slider     ║
+	║    (Settings > Colors); picking an accent color turns it off   ║
+	║  • Neon edges glow much brighter: wider halo, stronger         ║
+	║    resting light, new Neon strength slider (Effects)           ║
+	║  • New sounds: soft tick for clicks, rising chime for ok,      ║
+	║    even pair for warnings, falling pair for errors             ║
+	║  • Cards with many options now fold the extra ones behind an   ║
+	║    "Advanced (n)" row: ESP 21 > 7 shown, Server Position 9 > 3,║
+	║    Aimbot and Silent Aim hitbox. Values still save and apply   ║
+	║  • Feature badges are one emoji each (cards and pinned buttons);║
+	║    no drawn icon or letters are used for features any more     ║
+	║  • Fixed: rectangles instead of arrows. Card expand arrows,    ║
+	║    run and menu arrows, Advanced row, update button and the    ║
+	║    first-run guide no longer use text symbols                  ║
+	║  • Home category rail redesigned: framed panel, icon, name and ║
+	║    count on every chip, hover effect; the selection bar no     ║
+	║    longer runs into the text                                   ║
+	║  • Pinned buttons (phones): emoji and name always readable,     ║
+	║    the active state is a soft tint instead of a bright fill     ║
+	║  • Pinning a side menu opens a small copy of it next to the     ║
+	║    button; opening that menu in the main window closes it       ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  New in v7.3.7                                                 ║
 	║  • Hitbox expander (Target): bigger hitboxes, size and         ║
@@ -159,7 +191,7 @@
 ]]
 print("[NovaHub] açılış 1/3: betik başladı")
 local APP_NAME = "NovaHub"
-local VERSION = "v7.3.7"
+local VERSION = "v7.3.8"
 local DATA_VERSION = 6
 local SAVE_FILE = "NovaHub.json"
 -- ─── SERVICES AND SHUTDOWN OF THE PREVIOUS COPY ───
@@ -985,11 +1017,12 @@ servers = { sort = "players_asc", pages = 3, hideFull = true, autoRefresh = "off
 pins = {},
 pinPos = {},
 neon = true,
-cornerStyle = "square",
+cornerStyle = "soft",
+cornerChosen = false, -- true once the player picks a corner style themselves
 animations = true,
 targetAlertDist = 0,
 tp = { smooth = false, method = "walk", speed = 60 },
-custom = { accent = { 170, 122, 255 }, bg = { 14, 10, 24 }, anchorMode = "auto", freecamStill = true, alertDeath = true, clickerMoveFirst = true, tpKind = {} },
+custom = { rainbow = true, rainbowSpeed = 100, neonLevel = 100, accent = { 170, 122, 255 }, bg = { 14, 10, 24 }, anchorMode = "auto", freecamStill = true, alertDeath = true, clickerMoveFirst = true, tpKind = {}, tpKeepFacing = false, tpLift = 0, tpStopMomentum = true, tpNotify = false, alertLeave = true, alertRespawn = false, confirmUnload = true },
 },
 }
 local function cloneDeep(t)
@@ -1095,6 +1128,10 @@ end
 end
 mergeSaved(decoded)
 fillMissing(Store.data, DEFAULT_DATA)
+-- Soft corners are the default. A saved "square" that came from the old default (never chosen) is switched too.
+if Store.data.cornerChosen ~= true then
+	Store.data.cornerStyle = "soft"
+end
 Store.data.alpha = clamp(Store.data.alpha, 0, 0.6)
 Store.data.scale = clamp(Store.data.scale, 0.7, 1.4)
 if not isLangCode(Store.data.lang) then
@@ -1178,6 +1215,7 @@ checkpoint = { "checkpoint", "checkpoint" },
 death = { "death point", "ölüm noktası" },
 coord = { "coordinate", "koordinat" },
 spawn = { "spawn", "doğma noktası" },
+part = { "part", "parça" },
 },
 }
 App.wipeHooks = {}
@@ -1317,11 +1355,16 @@ return fn
 end
 -- ─── UI TOOLBOX (factories, layout, effects, drag manager) ───
 App.sound = {}
-App.sound.ids = {
-ok = "rbxasset://sounds/electronicpingshort.wav",
-warn = "rbxasset://sounds/bass.wav",
-err = "rbxasset://sounds/uuhhh.wav",
-click = "rbxasset://sounds/snap.wav",
+-- Every sound is built from one clean ping, pitched up or down and played as one to two short notes.
+-- Each note is { pitch, loudness, delay in seconds }: click = a tiny soft tick, ok = rising chime,
+-- warn = two even mid notes, err = a falling pair. The old snap, bass and groan files are gone.
+App.sound.ping = "rbxasset://sounds/electronicpingshort.wav"
+App.sound.ids = { ok = App.sound.ping, warn = App.sound.ping, err = App.sound.ping, click = App.sound.ping }
+App.sound.notes = {
+click = { { 2.6, 0.3, 0 } },
+ok = { { 1.0, 0.7, 0 }, { 1.5, 0.75, 0.09 } },
+warn = { { 0.9, 0.7, 0 }, { 0.9, 0.6, 0.15 } },
+err = { { 0.85, 0.8, 0 }, { 0.6, 0.85, 0.11 } },
 }
 function App.sound.play(kind, force)
 local id = App.sound.ids[kind]
@@ -1355,16 +1398,30 @@ folder.Parent = game:GetService("SoundService")
 App.sound.folder = folder
 end
 App.sound.pool = App.sound.pool or {}
-local s = App.sound.pool[kind]
+local master = clamp(tonumber(Store.data.soundVolume) or 0.5, 0, 1)
+for i, note in ipairs(App.sound.notes[kind] or { { 1, 0.7, 0 } }) do
+local key = kind .. i
+local function playNote()
+local s = App.sound.pool[key]
 if not s or not s.Parent then
 s = Instance.new("Sound")
 s.SoundId = id
 s.Parent = folder
-App.sound.pool[kind] = s
+App.sound.pool[key] = s
 end
-s.Volume = clamp(tonumber(Store.data.soundVolume) or 0.5, 0, 1)
+s.PlaybackSpeed = note[1]
+s.Volume = clamp(master * note[2], 0, 1)
 s.TimePosition = 0
 s:Play()
+end
+if note[3] > 0 then
+task.delay(note[3], function()
+pcall(playNote)
+end)
+else
+playNote()
+end
+end
 end)
 end
 onCleanup(function()
@@ -1606,7 +1663,13 @@ do
 			{ "l", 50, 38, 50, 60, t = 8 },
 			{ "F", 50, 73, 4 },
 		},
-		dot = {
+down = {
+{ "p", { 22, 36, 50, 66, 78, 36 }, t = 10 },
+},
+up = {
+{ "p", { 22, 66, 50, 36, 78, 66 }, t = 10 },
+},
+dot = {
 			{ "F", 50, 50, 22 },
 		},
 		equip = {
@@ -2461,20 +2524,32 @@ end))
 -- ─── NEON: glowing edges, with a light band that slides along each edge ───
 local Neon = { items = {}, phase = 0, tick = 0 }
 local neonLoop = newLoop("Neon")
-function Neon.add(stroke)
+-- Strength 0 to 1: the resting brightness of every neon edge (the sliding band is always full bright)
+Neon.level = clamp((tonumber(Store.data.custom and Store.data.custom.neonLevel) or 100) / 100, 0, 1)
+local function neonSequence()
+local floor = 0.85 - 0.75 * Neon.level
+return NumberSequence.new({
+NumberSequenceKeypoint.new(0, floor),
+NumberSequenceKeypoint.new(0.3, floor),
+NumberSequenceKeypoint.new(0.5, 0),
+NumberSequenceKeypoint.new(0.7, floor),
+NumberSequenceKeypoint.new(1, floor),
+})
+end
+function Neon.setLevel(level)
+Neon.level = clamp(tonumber(level) or 1, 0, 1)
+local seq = neonSequence()
+for _, it in ipairs(Neon.items) do
+it.grad.Transparency = seq
+end
+end
+-- halo = a wide soft edge that only exists while neon is on
+function Neon.add(stroke, halo)
 if not stroke or not stroke:IsA("UIStroke") then
 return stroke
 end
-local grad = New("UIGradient", {
-Transparency = NumberSequence.new({
-NumberSequenceKeypoint.new(0, 0.55),
-NumberSequenceKeypoint.new(0.35, 0.55),
-NumberSequenceKeypoint.new(0.5, 0),
-NumberSequenceKeypoint.new(0.65, 0.55),
-NumberSequenceKeypoint.new(1, 0.55),
-}),
-}, stroke)
-Neon.items[#Neon.items + 1] = { stroke = stroke, grad = grad }
+local grad = New("UIGradient", { Transparency = neonSequence() }, stroke)
+Neon.items[#Neon.items + 1] = { stroke = stroke, grad = grad, halo = halo == true }
 return stroke
 end
 function Fx.hover(btn)
@@ -2522,6 +2597,9 @@ table.remove(Neon.items, i)
 end
 end
 if it.vis then
+if it.halo and it.stroke.Enabled ~= on then
+it.stroke.Enabled = on
+end
 local live = on and it.stroke.Transparency < 0.95
 if it.grad.Enabled ~= live then
 it.grad.Enabled = live
@@ -2552,11 +2630,12 @@ end)
 return ring
 end
 -- ─── THEME SWITCHING AND SURFACE TRANSPARENCY ───
+Theme.hue = 0.76 -- current rainbow position (0 to 1)
 function Theme.apply(animate)
 local c = Store.data.custom or {}
 local a = readRgb(c.accent, COLOR_DEFAULTS.accent)
 local b = readRgb(c.bg, COLOR_DEFAULTS.bg)
-local accent = Color3.fromRGB(a[1], a[2], a[3])
+local accent = c.rainbow ~= false and Color3.fromHSV(Theme.hue, 0.7, 1) or Color3.fromRGB(a[1], a[2], a[3])
 local bg = Color3.fromRGB(b[1], b[2], b[3])
 local white, black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 local prev = {
@@ -2766,6 +2845,34 @@ function Make.icon(parent, name, size, key)
 	Theme.bind(txt, "TextColor3", "Accent")
 	Make.fit(txt, math.max(8, math.floor(dim * 0.36)), 6)
 	return holder
+end
+-- ─── FEATURE BADGES: one emoji per feature, nothing else ───
+-- Only long-standing emoji are used (no variation selectors), so they show on every device.
+local BADGE_EMOJI = {
+target = "🎯", walk = "🚶", tool = "🔧", rejoin = "🔄", parttp = "📌", partline = "🔗", partfire = "🔥",
+clicker = "👆", alerts = "🔔", zoom = "🔍", void = "🌀", visual = "🎨", undo = "🔙", tptool = "📡",
+super = "🚧", srvinfo = "📊", srvhop = "🌐", spawntp = "🏠", servers = "💻", seat = "💺", search = "🔎",
+restore = "🔁", resetchar = "💀", rec = "🔴", prompt = "💬", partpick = "👉", partauto = "🤖", nocol = "🚫",
+noclip = "👻", move = "🏃", measure = "📏", mapcfg = "🔩", map = "🌍", lock = "🔒", locate = "📍",
+lght = "💡", leave = "🚪", jump = "🐇", invis = "🎭", instant = "⚡", infjump = "🎈", hud = "📟",
+gravity = "🍎", gotoxyz = "📐", gear = "🔩", freecam = "🎥", fpscap = "🚦", fpsboost = "🚀", fov = "🔭",
+fly = "🚁", fling = "💫", eye = "👀", esp = "🔦", equip = "🎒", dmg = "💥", deathpt = "💣", cpsave = "💾",
+cpresp = "🏁", cpmark = "🔖", cplast = "⏪", cp = "🚩", copy = "📋", chams = "✨", btools = "🔨",
+box = "📦", bhop = "🐰", afk = "💤",
+}
+function Make.badge(parent, name, size)
+local dim = size or 22
+return New("TextLabel", {
+Name = "Badge",
+Size = UDim2.fromOffset(dim, dim),
+BackgroundTransparency = 1,
+BorderSizePixel = 0,
+Font = Enum.Font.Gotham,
+TextSize = math.floor(dim * 0.82),
+TextColor3 = Color3.new(1, 1, 1),
+Text = BADGE_EMOJI[name] or "🔹",
+ZIndex = parent:IsA("GuiObject") and parent.ZIndex or 1,
+}, parent)
 end
 -- ─── CONTROLS (switch and slider) ───
 local Controls = {}
@@ -3888,7 +3995,8 @@ Theme.bind(Win, "BackgroundColor3", "Bg")
 Corner(Win, 14)
 Stroke(Win, Theme.Stroke, 1.5, 0)
 Theme.bind(Neon.add(Stroke(Win, Theme.Accent, 2, 0.1)), "Color", "Accent")
-Theme.bind(Neon.add(Stroke(Win, Theme.Accent, 6, 0.8)), "Color", "Accent")
+Theme.bind(Neon.add(Stroke(Win, Theme.Accent, 7, 0.5), true), "Color", "Accent")
+Theme.bind(Neon.add(Stroke(Win, Theme.Accent, 13, 0.8), true), "Color", "Accent")
 Alpha.bind(Win, 0.75)
 local winGlow = New("Frame", {
 Name = "Glow",
@@ -4021,10 +4129,20 @@ Size = UDim2.new(1, -150, 1, 0),
 Position = UDim2.fromOffset(12, 0),
 TextSize = 10,
 }, Footer)
+-- The unload button is as wide as its label (labels differ a lot between languages), the pin sits beside it
+-- and the stats text takes the space that is left. 22 px at the right edge stay free for the resize grip.
+local killText = T("UNLOAD", "KAPAT")
+local killWidth = 64
+do
+local okSize, textSize = pcall(function()
+return game:GetService("TextService"):GetTextSize(killText, 10, Enum.Font.GothamBold, Vector2.new(1000, 22))
+end)
+killWidth = clamp(math.ceil((okSize and textSize.X or #killText * 7) + 22), 60, 104)
+end
 local KillBtn = Make.button({
-Size = UDim2.fromOffset(64, 22),
-Position = UDim2.new(1, -128, 0.5, -11),
-Text = T("UNLOAD", "KAPAT"),
+Size = UDim2.fromOffset(killWidth, 22),
+Position = UDim2.new(1, -(22 + killWidth), 0.5, -11),
+Text = killText,
 TextSize = 10,
 Font = Enum.Font.GothamBold,
 TextColor3 = Theme.Danger,
@@ -4039,8 +4157,9 @@ Corner(SettingsBtn, 8)
 centered(Make.icon(SettingsBtn, "gear", 16))
 PinBtn.Parent = Footer
 PinBtn.Size = UDim2.fromOffset(32, 22)
-PinBtn.Position = UDim2.new(1, -128, 0.5, -11)
+PinBtn.Position = UDim2.new(1, -(22 + killWidth + 6 + 32), 0.5, -11)
 Corner(PinBtn, 7)
+StatsLabel.Size = UDim2.new(1, -(12 + 22 + killWidth + 6 + 32 + 8), 1, 0)
 local Grip = New("TextButton", {
 Name = "Grip",
 Size = UDim2.fromOffset(16, 16),
@@ -4061,6 +4180,18 @@ Theme.bind(dot, "BackgroundColor3", "Dim")
 end
 -- ─── Window behavior ───
 local winState = { pinned = false, collapsed = false, firstOpen = true, open = false }
+-- ─── RAINBOW INTERFACE COLOR ───
+-- Moves the accent hue a little every 0.25 s while the menu is open (nothing runs while it is closed).
+local rainbowLoop = newLoop("Rainbow")
+rainbowLoop.start(0.25, function()
+local c = Store.data.custom
+if not c or c.rainbow == false or not Gui.Enabled or not Win.Visible then
+return
+end
+local speed = clamp(tonumber(c.rainbowSpeed) or 100, 10, 400)
+Theme.hue = (Theme.hue + 0.25 / 12 * speed / 100) % 1
+Theme.apply(false)
+end)
 local function fitWindow()
 local vp = viewport()
 local s = Store.data.scale
@@ -4257,7 +4388,7 @@ end))
 local killArmedAt = nil
 track(KillBtn.MouseButton1Click:Connect(function()
 local now = os.clock()
-if killArmedAt and now - killArmedAt < 2.5 then
+if (killArmedAt and now - killArmedAt < 2.5) or (Store.data.custom or {}).confirmUnload == false then
 killArmedAt = nil
 KillBtn.BackgroundColor3 = Theme.Card
 guard("Unload", function()
@@ -4434,6 +4565,9 @@ local target = Pages.map[id]
 if not target then
 return false
 end
+if target.floating and App.docMini then
+App.docMini()
+end
 if keyCapture then
 local cap = keyCapture
 keyCapture = nil
@@ -4441,6 +4575,9 @@ cap.cancel()
 end
 local step = dir == -1 and -1 or 1
 for pid, p in pairs(Pages.map) do
+if p.floating then
+continue
+end
 p.token = (p.token or 0) + 1
 local mine = p.token
 if pid == id then
@@ -4738,19 +4875,18 @@ local function paintFeature(f)
 local on = f.kind == "toggle" and f.state
 tween(f.stroke, 0.25, { Color = on and Theme.Accent or Theme.Stroke, Transparency = on and 0.1 or 0.3 })
 if f.glow then
-tween(f.glow, 0.3, { Color = Theme.Accent, Transparency = on and 0.72 or 1 })
+tween(f.glow, 0.3, { Color = Theme.Accent, Transparency = on and 0.4 or 1 })
 end
 tween(f.iconBox, 0.25, { BackgroundColor3 = on and blendColor(Theme.Accent, Theme.Field, 0.78) or Theme.Field })
 tween(f.title, 0.25, { TextColor3 = on and Theme.Accent or Theme.Text })
 f.star.Text = f.fav and "{i:star_on|Star}" or "{i:star|Dim}"
 f.star.TextColor3 = f.fav and Theme.Star or Theme.Dim
 if f.expandBtn then
-f.expandBtn.Text = "▾"
+f.expandBtn.Text = f.expanded and "{i:down|Accent}" or "{i:down|Sub}"
 tween(f.expandBtn, 0.3, { Rotation = f.expanded and 180 or 0 }, Enum.EasingStyle.Back)
-f.expandBtn.TextColor3 = f.expanded and Theme.Accent or Theme.Sub
 end
 if f.kind == "group" and f.ctrlLabel then
-f.ctrlLabel.Text = "▾"
+f.ctrlLabel.Text = "{i:down|Sub}"
 tween(f.ctrlLabel, 0.3, { Rotation = f.expanded and 180 or 0 }, Enum.EasingStyle.Back)
 end
 if f.switch then
@@ -4773,7 +4909,7 @@ f.expandBtn = Make.button({
 Name = "Expand",
 Size = UDim2.fromOffset(26, 26),
 BackgroundTransparency = 1,
-Text = "▾",
+Text = "{i:down|Sub}",
 TextSize = 14,
 TextColor3 = Theme.Sub,
 AutoButtonColor = false,
@@ -4861,7 +4997,7 @@ Theme.bind(card, "BackgroundColor3", "Card")
 Alpha.bind(card, 0.5)
 Corner(card, 14)
 f.stroke = Stroke(card, Theme.Stroke, 1, 0.3)
-f.glow = Neon.add(Stroke(card, Theme.Accent, 3, 1))
+f.glow = Neon.add(Stroke(card, Theme.Accent, 4, 1))
 List(card, 0)
 f.card = card
 local head = Make.frame({ Name = "Head", Size = UDim2.new(1, 0, 0, Reg.CARD_HEAD_H), LayoutOrder = 1 }, card)
@@ -4882,8 +5018,9 @@ BorderSizePixel = 0,
 }, head)
 Theme.bind(f.iconBox, "BackgroundColor3", "Field")
 Corner(f.iconBox, 9)
-local glyph = Make.icon(f.iconBox, f.icon, 20)
-glyph.Position = UDim2.new(0.5, -10, 0.5, -10)
+local glyph = Make.badge(f.iconBox, f.icon, 22)
+glyph.AnchorPoint = Vector2.new(0.5, 0.5)
+glyph.Position = UDim2.fromScale(0.5, 0.5)
 f.title = Make.label({
 Name = "Title",
 Text = f.name,
@@ -4919,11 +5056,11 @@ f.switch = Controls.switch(head, { w = 38, h = 22, value = false, interactive = 
 f.ctrlFrame = f.switch.frame
 else
 f.ctrlW, f.ctrlH = 26, 26
-local glyphText = "›"
+local glyphText = "{i:next}"
 if f.kind == "button" then
-glyphText = "▶"
+glyphText = "{i:play}"
 elseif f.kind == "group" then
-glyphText = "▾"
+glyphText = "{i:down|Sub}"
 end
 f.ctrlLabel = Make.label({
 Name = "Arrow",
@@ -5070,6 +5207,33 @@ end
 end))
 Loader.step(3, Loader.text("Preparing pages...", "Sayfalar hazırlanıyor..."))
 -- ─── SETTING ROWS AND HOME PAGE ───
+-- Options marked adv = true go behind one "Advanced (n)" row at the bottom of the card, closed by default.
+-- The settings still work and are still saved; they are only folded away so the card stays short.
+function Reg.advRow(f, row, isOption)
+ensureExpand(f)
+if not f.advBtn then
+f.advRows, f.advN, f.advOpen = {}, 0, false
+local btn, brow = Controls.buttonRow(f.optHolder, "{i:down}" .. T("Advanced", "Gelişmiş"), function()
+f.advOpen = not f.advOpen
+f.advPaint()
+end)
+brow.LayoutOrder = 5000
+f.advBtn = btn
+f.rowCount = f.rowCount + 1
+function f.advPaint()
+btn.Text = (f.advOpen and "{i:up}" or "{i:down}") .. T("Advanced", "Gelişmiş") .. "  (" .. f.advN .. ")"
+for _, r in ipairs(f.advRows) do
+r.Visible = f.advOpen
+end
+end
+end
+f.advRows[#f.advRows + 1] = row
+row.LayoutOrder = 5000 + #f.advRows
+if isOption then
+f.advN = f.advN + 1
+end
+f.advPaint()
+end
 function Reg.addOption(f, def)
 ensureExpand(f)
 local o = {
@@ -5144,8 +5308,12 @@ placeholder = def.placeholder,
 onChange = fromUi,
 })
 end
+if def.adv then
+Reg.advRow(f, o.ctl.row, true)
+else
 o.ctl.row.LayoutOrder = f.rowCount + 1
 f.rowCount = f.rowCount + 1
+end
 f.options[#f.options + 1] = o
 Reg.opts[#Reg.opts + 1] = o
 function o.set(v, silent)
@@ -5216,11 +5384,11 @@ paintSearch(SearchBox:IsFocused())
 return true
 end)
 local RAIL_W = 78
+-- The category rail is a framed panel of its own: icon, name and a count on every chip
 local chipBar = New("ScrollingFrame", {
 Name = "Chips",
-Size = UDim2.new(0, RAIL_W, 1, -44),
-Position = UDim2.fromOffset(0, 44),
-BackgroundTransparency = 1,
+Size = UDim2.new(0, RAIL_W - 4, 1, -50),
+Position = UDim2.fromOffset(4, 46),
 BorderSizePixel = 0,
 ScrollBarThickness = 0,
 ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -5228,8 +5396,12 @@ CanvasSize = UDim2.new(0, 0, 0, 0),
 AutomaticCanvasSize = Enum.AutomaticSize.Y,
 Active = true,
 }, Home.frame)
+Theme.bind(chipBar, "BackgroundColor3", "Field")
+Alpha.bind(chipBar, 0.3)
+Corner(chipBar, 12)
+Theme.bind(Stroke(chipBar, Theme.Stroke, 1, 0.35), "Color", "Stroke")
 List(chipBar, 4, false, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Top)
-Pad(chipBar, 6, 2, 6, 2)
+Pad(chipBar, 6, 6, 6, 6)
 Home.list = Pages.scroll(Home.frame, {
 Name = "FeatureList",
 Position = UDim2.fromOffset(RAIL_W + 6, 44),
@@ -5275,41 +5447,83 @@ local views = {
 { id = "all", name = T("All", "Tümü") },
 }
 for _, c in ipairs(Reg.cats) do
-views[#views + 1] = { id = c.id, name = c.name }
+views[#views + 1] = { id = c.id, name = c.name, icon = c.icon }
 end
 local chipPops = {}
-local chipNames = {}
-local function makeChip(id, text, order)
+local chipNames, chipParts = {}, {}
+local CHIP_ICON = { fav = "star", recent = "clock", active = "power", all = "sort", profiles = "save" }
+local function makeChip(id, text, order, iconName)
+-- The slot holds the chip and the selection bar side by side, so the bar can never sit on the text
+local slot = New("Frame", {
+Name = "Slot_" .. id,
+LayoutOrder = order,
+Size = UDim2.new(1, 0, 0, 46),
+BackgroundTransparency = 1,
+}, chipBar)
 local chip = New("TextButton", {
 Name = "Chip_" .. id,
-LayoutOrder = order,
-Size = UDim2.new(1, 0, 0, 30),
-AutoButtonColor = true,
+Size = UDim2.fromScale(1, 1),
+AutoButtonColor = false,
 BorderSizePixel = 0,
-Text = text,
-Font = Enum.Font.GothamBold,
-TextSize = 10,
-TextTruncate = Enum.TextTruncate.AtEnd,
+Text = "",
 BackgroundTransparency = 1,
 BackgroundColor3 = Theme.Card,
-TextColor3 = Theme.Sub,
-}, chipBar)
+}, slot)
 Corner(chip, 10)
-Pad(chip, 12, 0, 8, 0)
-Home.chips[id] = chip
-Home.bars = Home.bars or {}
+local edge = Stroke(chip, Theme.Accent, 1, 1)
+Theme.bind(edge, "Color", "Accent")
+local iconSub = Make.icon(chip, iconName or "dot", 16, "Sub")
+local iconAcc = Make.icon(chip, iconName or "dot", 16, "Accent")
+for _, ic in ipairs({ iconSub, iconAcc }) do
+ic.AnchorPoint = Vector2.new(0.5, 0)
+ic.Position = UDim2.new(0.5, 0, 0, 6)
+end
+iconAcc.Visible = false
+local nameLbl = Make.label({
+Size = UDim2.new(1, -6, 0, 12),
+Position = UDim2.fromOffset(3, 26),
+Text = text,
+Font = Enum.Font.GothamBold,
+TextSize = 9,
+TextXAlignment = Enum.TextXAlignment.Center,
+TextTruncate = Enum.TextTruncate.AtEnd,
+TextColor3 = Theme.Sub,
+}, chip)
+local countLbl = Make.label({
+Size = UDim2.fromOffset(24, 10),
+Position = UDim2.new(1, -26, 0, 3),
+Text = "",
+Font = Enum.Font.GothamBold,
+TextSize = 8,
+TextXAlignment = Enum.TextXAlignment.Right,
+TextColor3 = Theme.Dim,
+}, chip)
 local bar = New("Frame", {
 Name = "Bar",
-Size = UDim2.fromOffset(3, 16),
-Position = UDim2.new(0, 2, 0.5, -8),
+Size = UDim2.fromOffset(3, 22),
+Position = UDim2.new(0, -5, 0.5, -11),
 BorderSizePixel = 0,
 BackgroundTransparency = 1,
-}, chip)
+ZIndex = 3,
+}, slot)
 Corner(bar, 2)
 Theme.bind(bar, "BackgroundColor3", "Accent")
+Home.chips[id] = chip
+Home.bars = Home.bars or {}
 Home.bars[id] = bar
 chipNames[id] = text
+chipParts[id] = { chip = chip, edge = edge, bar = bar, iconSub = iconSub, iconAcc = iconAcc, name = nameLbl, count = countLbl }
 chipPops[id] = New("UIScale", { Scale = 1 }, chip)
+track(chip.MouseEnter:Connect(function()
+if Reg.view ~= id then
+tween(chip, 0.15, { BackgroundTransparency = 0.7 })
+end
+end))
+track(chip.MouseLeave:Connect(function()
+if Reg.view ~= id then
+tween(chip, 0.2, { BackgroundTransparency = 1 })
+end
+end))
 return chip
 end
 local function countFor(id)
@@ -5334,29 +5548,31 @@ end
 return n
 end
 local function countChips()
-for id, chip in pairs(Home.chips) do
-if chipNames[id] and id ~= "profiles" then
-chip.Text = string.format("%s  %d", chipNames[id], countFor(id))
+for id, parts in pairs(chipParts) do
+if id ~= "profiles" then
+parts.count.Text = tostring(countFor(id))
 end
 end
 end
 App.refreshCounts = countChips
 local function paintChips()
 countChips()
-for id, chip in pairs(Home.chips) do
+for id, parts in pairs(chipParts) do
 local selected = Reg.view == id
-tween(chip, 0.18, {
+tween(parts.chip, 0.18, {
 BackgroundTransparency = selected and 0 or 1,
 BackgroundColor3 = selected and blendColor(Theme.Accent, Theme.Field, 0.8) or Theme.Card,
-TextColor3 = selected and Theme.Accent or Theme.Sub,
 })
-if Home.bars and Home.bars[id] then
-tween(Home.bars[id], 0.18, { BackgroundTransparency = selected and 0 or 1 })
-end
+tween(parts.edge, 0.18, { Transparency = selected and 0.4 or 1 })
+tween(parts.bar, 0.18, { BackgroundTransparency = selected and 0 or 1 })
+tween(parts.name, 0.18, { TextColor3 = selected and Theme.Accent or Theme.Sub })
+tween(parts.count, 0.18, { TextColor3 = selected and Theme.Accent or Theme.Dim })
+parts.iconAcc.Visible = selected
+parts.iconSub.Visible = not selected
 end
 end
 for i, v in ipairs(views) do
-local chip = makeChip(v.id, v.name, i)
+local chip = makeChip(v.id, v.name, i, v.icon or CHIP_ICON[v.id])
 track(chip.MouseButton1Click:Connect(function()
 Reg.view = v.id
 paintChips()
@@ -5370,7 +5586,7 @@ Home.list.Position = UDim2.fromOffset(RAIL_W + 6, 52)
 tween(Home.list, 0.26, { Position = UDim2.fromOffset(RAIL_W + 6, 44) }, Enum.EasingStyle.Quint)
 end))
 end
-local profilesChip = makeChip("profiles", T("Profiles", "Profiller"), 100)
+local profilesChip = makeChip("profiles", T("Profiles", "Profiller"), 100, CHIP_ICON.profiles)
 track(profilesChip.MouseButton1Click:Connect(function()
 Pages.open("profiles")
 end))
@@ -5922,10 +6138,15 @@ ui.autoload.set(Store.data.autoload, true)
 ui.hotkeys.set(Store.data.hotkeys, true)
 ui.lang.set(Store.data.lang, true)
 if ui.corner then
-ui.corner.set(Store.data.cornerStyle or "square", true)
+ui.corner.set(Store.data.cornerStyle or "soft", true)
 end
 if ui.neon then
 ui.neon.set(Store.data.neon ~= false, true)
+end
+if ui.rainbow then
+ui.rainbow.set(Store.data.custom.rainbow ~= false, true)
+ui.rainbowSpeed.set(Store.data.custom.rainbowSpeed or 100, true)
+ui.neonLevel.set(Store.data.custom.neonLevel or 100, true)
 end
 if ui.anim then
 ui.anim.set(Store.data.animations ~= false, true)
@@ -6173,10 +6394,11 @@ choices = {
 { "square", nil, T("Square", "Kare") },
 { "soft", nil, T("Soft", "Yumuşak") },
 },
-value = Store.data.cornerStyle or "square",
-default = "square",
+value = Store.data.cornerStyle or "soft",
+default = "soft",
 onChange = function(id)
 Store.data.cornerStyle = id
+Store.data.cornerChosen = true
 Theme.corners.set(id == "soft")
 Store.queue()
 end,
@@ -6191,6 +6413,12 @@ default = COLOR_DEFAULTS[key],
 onChange = function(rgb, final)
 Store.data.custom = Store.data.custom or {}
 Store.data.custom[key] = { rgb[1], rgb[2], rgb[3] }
+if key == "accent" and Store.data.custom.rainbow ~= false then
+Store.data.custom.rainbow = false
+if ui.rainbow then
+ui.rainbow.set(false, true)
+end
+end
 applyTheme(true, final == true)
 if final then
 Store.queue()
@@ -6198,6 +6426,31 @@ end
 end,
 })
 end
+ui.rainbow = Controls.boolRow(gColors, {
+name = T("Rainbow interface", "Gökkuşağı arayüz"),
+value = Store.data.custom.rainbow ~= false,
+onChange = function(v)
+Store.data.custom.rainbow = v == true
+Theme.apply(false)
+Store.queue()
+end,
+})
+ui.rainbowSpeed = Controls.numberRow(gColors, {
+name = T("Rainbow speed %", "Gökkuşağı hızı %"),
+min = 20,
+max = 300,
+step = 10,
+default = 100,
+value = Store.data.custom.rainbowSpeed or 100,
+onChange = function(v)
+Store.data.custom.rainbowSpeed = v
+end,
+onRelease = function(v)
+Store.data.custom.rainbowSpeed = v
+Store.queue()
+end,
+})
+Controls.infoRow(scColors, T("Picking an accent color turns the rainbow off.", "Vurgu rengi seçmek gökkuşağını kapatır."))
 colorWheelRow("accent", T("Accent color", "Vurgu rengi"))
 colorWheelRow("bg", T("Background color", "Arka plan rengi"))
 local scFx = Pages.scroll(bodies.effects)
@@ -6207,6 +6460,23 @@ name = T("Neon edges", "Neon kenarlar"),
 value = Store.data.neon ~= false,
 onChange = function(v)
 Store.data.neon = v == true
+Store.queue()
+end,
+})
+ui.neonLevel = Controls.numberRow(gFx, {
+name = T("Neon strength %", "Neon parlaklığı %"),
+min = 0,
+max = 100,
+step = 5,
+default = 100,
+value = Store.data.custom.neonLevel or 100,
+onChange = function(v)
+Store.data.custom.neonLevel = v
+Neon.setLevel(v / 100)
+end,
+onRelease = function(v)
+Store.data.custom.neonLevel = v
+Neon.setLevel(v / 100)
 Store.queue()
 end,
 })
@@ -6224,13 +6494,16 @@ Controls.buttonRow(scFx, T("{i:refresh}Reset appearance", "{i:refresh}Görünüm
 local custom = Store.data.custom
 custom.accent = { COLOR_DEFAULTS.accent[1], COLOR_DEFAULTS.accent[2], COLOR_DEFAULTS.accent[3] }
 custom.bg = { COLOR_DEFAULTS.bg[1], COLOR_DEFAULTS.bg[2], COLOR_DEFAULTS.bg[3] }
+custom.rainbow, custom.rainbowSpeed, custom.neonLevel = true, 100, 100
+Neon.setLevel(1)
 Store.data.alpha = 0.05
 Store.data.scale = 1
 Store.data.neon = true
 Store.data.animations = true
-Store.data.cornerStyle = "square"
+Store.data.cornerStyle = "soft"
+Store.data.cornerChosen = false
 MOTION_SPEED = 0.55
-Theme.corners.set(false)
+Theme.corners.set(true)
 Theme.apply(false)
 Alpha.set(0.05)
 winScale.Scale = 1
@@ -6654,9 +6927,29 @@ Game.tpToken = Game.tpToken + 1
 local mine = Game.tpToken
 local tp = Store.data.tp or {}
 local smooth = tp.smooth
+local custom = Game.custom()
 if kind then
 local named = App.events.tpNames[kind]
-App.logEvent("tp", T("Teleport: ", "Işınlanma: ") .. (named and T(named[1], named[2]) or kind))
+local label = named and T(named[1], named[2]) or kind
+App.logEvent("tp", T("Teleport: ", "Işınlanma: ") .. label)
+if custom.tpNotify == true then
+App.notify(T("Teleported: ", "Işınlandı: ") .. label, "info")
+end
+-- Customize > Teleport: named teleports can keep your facing direction and land a little higher
+if custom.tpKeepFacing == true then
+cf = CFrame.new(cf.Position) * (root.CFrame - root.CFrame.Position)
+end
+local lift = tonumber(custom.tpLift) or 0
+if lift ~= 0 then
+cf = cf + Vector3.new(0, lift, 0)
+end
+end
+-- Customize > Teleport: stop sliding or spinning when the teleport ends
+local function stopMomentum()
+if custom.tpStopMomentum ~= false and root.Parent then
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+end
 end
 local mode = kind and Game.custom().tpKind[kind] or "default"
 if mode == "instant" then
@@ -6671,10 +6964,12 @@ Game.beginMove(root)
 if not smooth then
 root.CFrame = cf
 Game.endMove(root)
+stopMomentum()
 return
 end
 local ok, err = pcall(Game.smoothMove, root, cf, mine, tp)
 Game.endMove(root)
+stopMomentum()
 if not ok then
 warn("[NovaHub] smooth teleport: " .. tostring(err))
 end
@@ -7220,7 +7515,7 @@ end))
 track(Players.PlayerRemoving:Connect(function(plr)
 if Target.name == plr.Name then
 Target.set("all", true)
-App.notify(T("Target left the game → everyone", "Hedef oyundan çıktı → herkes"), "warn")
+App.notify(T("Target left the game, now targeting everyone", "Hedef oyundan çıktı, artık herkes hedef"), "warn")
 end
 if Spec.manual == plr then
 Spec.manual = nil
@@ -7644,6 +7939,10 @@ local alertLoop = newLoop("TargetAlerts")
 alertLoop.start(1, function()
 local plr = currentPlayer()
 if plr ~= alertFor then
+-- The old target is no longer in the server (and was not just swapped for another one)
+if alertFor and not alertFor.Parent and Game.custom().alertLeave ~= false then
+App.notify(string.format(T("%s left the game", "%s oyundan çıktı"), alertFor.Name), "warn")
+end
 alertFor, alertAlive, alertFar = plr, nil, false
 end
 if not plr then
@@ -7654,6 +7953,9 @@ local hum = char and char:FindFirstChildOfClass("Humanoid")
 local alive = hum ~= nil and hum.Health > 0
 if alertAlive == true and not alive and Game.custom().alertDeath ~= false then
 App.notify(string.format(T("%s died", "%s öldü"), plr.Name), "warn")
+end
+if alertAlive == false and alive and Game.custom().alertRespawn == true then
+App.notify(string.format(T("%s is back", "%s yeniden doğdu"), plr.Name), "info")
 end
 alertAlive = alive
 local limit = tonumber(Store.data.targetAlertDist) or 0
@@ -9120,8 +9422,10 @@ run = function(state)
 token = token + 1
 if not state then
 local root = Game.hrp()
+Game.tpToken = Game.tpToken + 1 -- cancels a teleport that is still on its way to a part
 if opt.back and origin and root then
-Game.setRootCF(root, origin, true)
+local home = origin
+task.spawn(Game.setRootCF, root, home, nil, "part") -- follows the Smooth teleport setting without freezing the button
 end
 origin = nil
 return
@@ -9146,7 +9450,7 @@ local me = Game.hrp()
 if me and item.host.Parent and (opt.touch or item.kind ~= "touch") then
 visited = visited + 1
 me.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-Game.setRootCF(me, item.host.CFrame + Vector3.new(0, item.host.Size.Y / 2 + 3, 0), true)
+Game.setRootCF(me, item.host.CFrame + Vector3.new(0, item.host.Size.Y / 2 + 3, 0), nil, "part")
 task.wait(0.1)
 if token ~= mine then
 return
@@ -9817,15 +10121,20 @@ gui:Destroy()
 gui = nil
 end
 end)
-local function header(en, tr)
+local function header(en, tr, adv)
 local lbl = Controls.infoRow(espF.optHolder, T(en, tr))
 lbl.Font = Enum.Font.GothamBold
+if adv then
+Reg.advRow(espF, lbl, false)
+return
+end
 espF.rowCount = espF.rowCount + 1
 lbl.LayoutOrder = espF.rowCount
 end
-local function bool(id, key, en, tr)
+local function bool(id, key, en, tr, adv)
 Reg.addOption(espF, {
 id = id,
+adv = adv,
 name = T(en, tr),
 kind = "bool",
 default = cfg[key],
@@ -9835,7 +10144,7 @@ end,
 })
 end
 local function number(id, name, min, max, default, step2, apply)
-Reg.addOption(espF, { id = id, name = name, kind = "number", min = min, max = max, step = step2, default = default, slider = false, onChange = apply })
+Reg.addOption(espF, { id = id, adv = true, name = name, kind = "number", min = min, max = max, step = step2, default = default, slider = false, onChange = apply })
 end
 bool("esp_players", "players", "Show players", "Oyuncuları göster")
 bool("esp_parts", "parts", "Show usable parts", "Kullanılabilir parçaları göster")
@@ -9847,11 +10156,11 @@ number("chams_fill", T("Glow fill transparency", "Parlama saydamlığı"), 0, 1,
 cfg.fill = v
 end)
 bool("esp_box", "box", "Box", "Kutu")
-bool("esp_tracer", "tracer", "Tracer line from screen bottom", "Ekran altından çizgi")
-header("— Players only", "— Sadece oyuncular")
-bool("esp_hp", "hp", "Health text", "Can yazısı")
-bool("esp_bar", "bar", "Health bar", "Can çubuğu")
-bool("esp_arrow", "arrow", "Arrow for off-screen players", "Ekran dışı oyuncu oku")
+bool("esp_tracer", "tracer", "Tracer line from screen bottom", "Ekran altından çizgi", true)
+header("— Players only", "— Sadece oyuncular", true)
+bool("esp_hp", "hp", "Health text", "Can yazısı", true)
+bool("esp_bar", "bar", "Health bar", "Can çubuğu", true)
+bool("esp_arrow", "arrow", "Arrow for off-screen players", "Ekran dışı oyuncu oku", true)
 Reg.addOption(espF, {
 id = "esp_color",
 name = T("Color", "Renk"),
@@ -9870,12 +10179,12 @@ onChange = function(_, o)
 cfg.color = o.data()
 end,
 })
-bool("esp_teamcolor", "teamColor", "Use team color", "Takım rengini kullan")
-bool("esp_team", "skipTeam", "Skip teammates", "Takım arkadaşını atla")
+bool("esp_teamcolor", "teamColor", "Use team color", "Takım rengini kullan", true)
+bool("esp_team", "skipTeam", "Skip teammates", "Takım arkadaşını atla", true)
 number("esp_max", T("Player max distance (0 = unlimited)", "Oyuncu maks. mesafe (0 = sınırsız)"), 0, 100000, 0, nil, function(v)
 cfg.maxDist = v
 end)
-header("— Parts only", "— Sadece parçalar")
+header("— Parts only", "— Sadece parçalar", true)
 number("pesp_dist", T("Part max distance (0 = unlimited)", "Parça maks. mesafe (0 = sınırsız)"), 0, 100000, 80, nil, function(v)
 PT.maxDist = v
 end)
@@ -9891,6 +10200,7 @@ for _, row in ipairs({
 local kind = row[2]
 Reg.addOption(espF, {
 id = row[1],
+adv = true,
 name = T(row[3], row[4]),
 kind = "bool",
 default = true,
@@ -10117,6 +10427,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_trans",
+adv = true,
 name = T("Transparency", "Saydamlık"),
 kind = "number",
 min = 0,
@@ -10129,6 +10440,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_size",
+adv = true,
 name = T("Size (studs)", "Boyut (stud)"),
 kind = "number",
 min = 1,
@@ -10141,6 +10453,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_textonly",
+adv = true,
 name = T("Text only (no ghost)", "Sadece yazı (hayalet yok)"),
 kind = "bool",
 default = false,
@@ -10150,6 +10463,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_warn",
+adv = true,
 name = T("Distance warning (studs)", "Uzaklık uyarısı (stud)"),
 kind = "number",
 min = 0,
@@ -10162,6 +10476,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_pull",
+adv = true,
 name = T("Pull-back detection", "Geri çekme algılama"),
 kind = "bool",
 default = true,
@@ -10171,6 +10486,7 @@ end,
 })
 Reg.addOption(spLoop, {
 id = "sp_jump",
+adv = true,
 name = T("Pull-back jump (studs)", "Geri çekme sıçraması (stud)"),
 kind = "number",
 min = 5,
@@ -12114,6 +12430,7 @@ local TP_KINDS = {
 { "death", T("Death point", "Ölüm noktası") },
 { "coord", T("Coordinates", "Koordinat") },
 { "spawn", T("Spawn", "Doğuş noktası") },
+{ "part", T("Parts (multi teleport)", "Parçalar (sırayla ışınlan)") },
 { "tool", T("Teleport tool", "Işınlanma aleti") },
 }
 local function setCustom(key, value)
@@ -12149,6 +12466,38 @@ Store.queue()
 end,
 })
 end
+Controls.boolRow(gTp, {
+name = T("Keep my facing direction", "Baktığım yönü koru"),
+value = Game.custom().tpKeepFacing == true,
+onChange = function(v)
+setCustom("tpKeepFacing", v)
+end,
+})
+Controls.numberRow(gTp, {
+name = T("Land higher (studs)", "Daha yüksekten in (stud)"),
+min = 0,
+max = 20,
+step = 1,
+value = tonumber(Game.custom().tpLift) or 0,
+default = 0,
+onChange = function(v)
+setCustom("tpLift", v)
+end,
+})
+Controls.boolRow(gTp, {
+name = T("Stop momentum after teleport", "Işınlanınca hızı sıfırla"),
+value = Game.custom().tpStopMomentum ~= false,
+onChange = function(v)
+setCustom("tpStopMomentum", v)
+end,
+})
+Controls.boolRow(gTp, {
+name = T("Show a message after each teleport", "Her ışınlanmadan sonra mesaj göster"),
+value = Game.custom().tpNotify == true,
+onChange = function(v)
+setCustom("tpNotify", v)
+end,
+})
 Pages.title(sc, T("  VISUALS", "  GÖRSEL"), 5)
 local gVis = Pages.group(sc, 6)
 Controls.boolRow(gVis, {
@@ -12168,6 +12517,20 @@ onChange = function(v)
 setCustom("alertDeath", v)
 end,
 })
+Controls.boolRow(gTgt, {
+name = T("Warn when the target leaves the game", "Hedef oyundan çıkınca uyar"),
+value = Game.custom().alertLeave ~= false,
+onChange = function(v)
+setCustom("alertLeave", v)
+end,
+})
+Controls.boolRow(gTgt, {
+name = T("Tell me when the target respawns", "Hedef yeniden doğunca haber ver"),
+value = Game.custom().alertRespawn == true,
+onChange = function(v)
+setCustom("alertRespawn", v)
+end,
+})
 Pages.title(sc, T("  TOOLS", "  ARAÇLAR"), 9)
 local gTools = Pages.group(sc, 10)
 Controls.boolRow(gTools, {
@@ -12178,7 +12541,15 @@ setCustom("clickerMoveFirst", v)
 end,
 })
 Pages.title(sc, T("  SYSTEM", "  SİSTEM"), 11)
-Controls.infoRow(sc, T("Sound, notifications and the log are in Settings > Notifications. The rejoin delay is in the Auto Rejoin card.", "Ses, bildirim ve günlük Ayarlar > Bildirimler bölümünde. Yeniden katılma gecikmesi Otomatik Yeniden Katıl kartında."))
+local gSys = Pages.group(sc, 12)
+Controls.boolRow(gSys, {
+name = T("Tap Unload twice to confirm", "Kapatmak için iki kez dokun"),
+value = Game.custom().confirmUnload ~= false,
+onChange = function(v)
+setCustom("confirmUnload", v)
+end,
+})
+Controls.infoRow(gSys, T("Sound, notifications and the log are in Settings > Notifications. The rejoin delay is in the Auto Rejoin card.", "Ses, bildirim ve günlük Ayarlar > Bildirimler bölümünde. Yeniden katılma gecikmesi Otomatik Yeniden Katıl kartında."))
 end
 -- ─── No ragdoll: the character does not fall limp after a hit or a fall ───
 do
@@ -13212,7 +13583,7 @@ Corner(previewBtn, 8)
 local updBtn = Make.button({
 Size = UDim2.fromOffset(30, 30),
 Position = UDim2.new(1, -69, 0, 5),
-Text = "⟳",
+Text = "{i:refresh}",
 TextSize = 14,
 BackgroundColor3 = Theme.Field,
 ripple = false,
@@ -13268,7 +13639,7 @@ cp.cf = CP.currentCF(cp)
 CP.save()
 CP.syncMarkers()
 CP.paintCam()
-App.notify(T("⟳ Position updated: ", "⟳ Konum güncellendi: ") .. cp.name, "ok")
+App.notify(T("Position updated: ", "Konum güncellendi: ") .. cp.name, "ok")
 end)
 end)
 local armed = false
@@ -14494,14 +14865,14 @@ add(T("Finding features", "Özellik bulmak"), T(
 "The category chips filter the list and the search box finds features by name. Tap the star on a card to add it to Favorites. Recent lists what you used last.",
 "Kategori çipleri listeyi filtreler, arama kutusu özellikleri ada göre bulur. Bir kartın yıldızına dokunursan Favorilere eklenir. Son kullanılan, en son çalıştırdıkların listesidir."))
 add(T("Reading a card", "Kartları okumak"), T(
-"A switch turns a feature on or off. ▶ runs a one-time action. Cards with ▾ open their options, such as sliders and text boxes.",
-"Anahtar, özelliği açıp kapatır. ▶ tek seferlik bir işlemi çalıştırır. ▾ bulunan kartlar seçeneklerini (kaydırıcı, metin kutusu) açar."))
+"A switch turns a feature on or off. The play button runs a one-time action. Cards with a small down arrow open their options, such as sliders and text boxes.",
+"Anahtar, özelliği açıp kapatır. Oynat düğmesi tek seferlik bir işlemi çalıştırır. Küçük aşağı ok bulunan kartlar seçeneklerini (kaydırıcı, metin kutusu) açar."))
 add(T("Keyboard shortcuts (PC)", "Klavye kısayolları (PC)"), T(
 "Open Settings > Shortcuts and turn on keyboard shortcuts. Then set a key on a card's Hotkey row. Shortcuts never fire while you are typing.",
 "Ayarlar > Kısayollar bölümünden klavye kısayollarını aç. Sonra bir kartın Kısayol satırından tuş ata. Yazı yazarken kısayollar çalışmaz."))
 add(T("Checkpoints", "Checkpoint'ler"), T(
-"The Checkpoints page saves your current spot. TP teleports you there, the View button previews it with the freecam and ⟳ moves the saved spot to where you stand now. Camera spots saved from the freecam section are marked [cam].",
-"Checkpoint sayfası bulunduğun konumu kaydeder. TP seni oraya ışınlar, Bak düğmesi noktayı serbest kamerayla önizler, ⟳ kayıtlı noktayı bulunduğun yere taşır. Serbest kamera bölümünden kaydedilen kamera noktaları [cam] ile işaretlenir."))
+"The Checkpoints page saves your current spot. TP teleports you there, the View button previews it with the freecam and the refresh button moves the saved spot to where you stand now. Camera spots saved from the freecam section are marked [cam].",
+"Checkpoint sayfası bulunduğun konumu kaydeder. TP seni oraya ışınlar, Bak düğmesi noktayı serbest kamerayla önizler, yenile düğmesi kayıtlı noktayı bulunduğun yere taşır. Serbest kamera bölümünden kaydedilen kamera noktaları [cam] ile işaretlenir."))
 add(T("Freecam", "Serbest kamera"), T(
 "PC: WASD moves, Space or E rises, Q or Shift drops, hold the right mouse button to look and use the wheel to raise or lower. Mobile: the left joystick flies along your view, drag on the right half to look and swipe with two fingers to climb or drop.",
 "PC: WASD hareket eder, Space veya E yükselir, Q veya Shift alçalır, bakmak için sağ fare tuşunu basılı tut, tekerlekle yükselip alçal. Mobil: sol joystick bakış yönünde uçurur, sağ yarıda sürükleyerek bakarsın, iki parmakla kaydırarak yükselir veya alçalırsın."))
@@ -16117,6 +16488,7 @@ end,
 })
 Reg.addOption(aimFeature, {
 id = "aim_hitbox",
+adv = true,
 name = T("Hitbox", "Vuruş bölgesi"),
 kind = "choice",
 default = "head",
@@ -16177,6 +16549,7 @@ end,
 })
 Reg.addOption(silentFeature, {
 id = "silent_hitbox",
+adv = true,
 name = T("Hitbox", "Vuruş bölgesi"),
 kind = "choice",
 default = "head",
@@ -16242,7 +16615,8 @@ Name = "Holder",
 Size = UDim2.fromScale(1, 1),
 BackgroundTransparency = 1,
 }, pinGui)
-local buttons, strokes = {}, {}
+local buttons, strokes, labels = {}, {}, {}
+local mini = { id = nil, owner = nil }
 local function isPinned(id)
 for _, pid in ipairs(Store.data.pins) do
 if pid == id then
@@ -16272,16 +16646,123 @@ local f = Reg.byId[id]
 if not b or not f then
 return
 end
-local on = f.kind == "toggle" and f.state == true
-tween(b, 0.2, { BackgroundColor3 = on and Theme.Accent or Theme.Card })
-tween(st, 0.2, { Color = on and Theme.Accent or Theme.Stroke, Transparency = on and 0.1 or 0.5 })
+local on = (f.kind == "toggle" and f.state == true) or (mini.owner == id and mini.id ~= nil)
+-- Active = a soft accent tint behind the emoji and name (a solid accent fill hid both)
+tween(b, 0.2, { BackgroundColor3 = on and Theme.Card:Lerp(Theme.Accent, 0.3) or Theme.Card })
+tween(st, 0.2, { Color = on and Theme.Accent or Theme.Stroke, Transparency = on and 0.05 or 0.5 })
+if labels[id] then
+labels[id].TextColor3 = Theme.Text
 end
+end
+
+-- Small copy of a side menu: the page itself is moved into a floating panel next to the pinned button
+-- and moved back when the main window opens that page (or the panel is closed).
+local miniGui = New("ScreenGui", { Name = "NovaMini", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 945 }, pGui)
+local miniPanel = New("Frame", {
+Name = "Panel", Size = UDim2.fromOffset(260, 340), BorderSizePixel = 0, Visible = false, Active = true,
+ClipsDescendants = true, ZIndex = 60,
+}, miniGui)
+Corner(miniPanel, 12)
+Theme.bind(miniPanel, "BackgroundColor3", "Header")
+Neon.add(Stroke(miniPanel, Theme.Accent, 2, 0.4))
+local miniTitle = Make.label({
+Size = UDim2.new(1, -48, 0, 28), Position = UDim2.fromOffset(10, 0),
+Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Theme.Accent, ZIndex = 61,
+}, miniPanel)
+Theme.bind(miniTitle, "TextColor3", "Accent")
+local miniClose = Make.button({
+Text = "{i:close}", TextSize = 12, Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -34, 0, 3), ZIndex = 62,
+}, miniPanel)
+Corner(miniClose, 6)
+local miniHost = Make.frame({
+Position = UDim2.fromOffset(0, 28), Size = UDim2.new(1, 0, 1, -28), ClipsDescendants = true, ZIndex = 61,
+}, miniPanel)
+
+local function setBack(p, visible)
+local bar = p.frame:FindFirstChild("Bar")
+local back = bar and bar:FindFirstChild("Back")
+if back then
+back.Visible = visible
+end
+end
+
+-- Moves the page back into the main window and closes the panel
+App.docMini = function()
+local id = mini.id
+if not id then
+return
+end
+mini.id = nil
+local p = Pages.map[id]
+if p then
+p.floating = nil
+p.frame.Parent = PageHost
+p.frame.Position = UDim2.fromOffset(0, 0)
+p.frame.Size = UDim2.new(1, 0, 1, 0)
+if Pages.current ~= id then
+p.frame.Visible = false
+end
+setBack(p, true)
+end
+miniPanel.Visible = false
+if App.refreshPins then
+App.refreshPins()
+end
+end
+track(miniClose.MouseButton1Click:Connect(function()
+App.docMini()
+end))
+
+local function openMini(id, anchor, owner, title)
+local p = Pages.map[id]
+if not p then
+return
+end
+if mini.id == id then
+App.docMini()
+return
+end
+App.docMini()
+if Pages.current == id then
+Pages.show("home", true)
+end
+mini.id, mini.owner = id, owner
+p.floating = true
+Pages.cancelTween(p)
+p.frame.Parent = miniHost
+p.frame.Position = UDim2.fromOffset(0, 0)
+p.frame.Size = UDim2.new(1, 0, 1, 0)
+p.frame.GroupTransparency = 0
+p.frame.Visible = true
+setBack(p, false)
+miniTitle.Text = title or p.title or ""
+local v = viewport()
+local w, h = math.min(260, v.X - 16), math.min(340, v.Y - 16)
+miniPanel.Size = UDim2.fromOffset(w, h)
+local ap, asz = anchor.AbsolutePosition, anchor.AbsoluteSize
+local x = ap.X + asz.X + 8
+if x + w > v.X - 4 then
+x = ap.X - w - 8
+end
+miniPanel.Position = UDim2.fromOffset(clamp(x, 4, math.max(4, v.X - w - 4)), clamp(ap.Y, 4, math.max(4, v.Y - h - 4)))
+miniPanel.Visible = true
+if p.onShow then
+guard("page " .. id, p.onShow, p)
+end
+if App.refreshPins then
+App.refreshPins()
+end
+end
+
 local rebuild
 rebuild = function()
+if mini.owner and not isPinned(mini.owner) then
+App.docMini()
+end
 for _, b in pairs(buttons) do
 b:Destroy()
 end
-buttons, strokes = {}, {}
+buttons, strokes, labels = {}, {}, {}
 local vp = viewport()
 local any = false
 local slot = 0
@@ -16292,7 +16773,7 @@ any = true
 slot = slot + 1
 local b = New("TextButton", {
 Name = id,
-Size = UDim2.fromOffset(52, 52),
+Size = UDim2.fromOffset(58, 58),
 BackgroundColor3 = Theme.Card,
 AutoButtonColor = false,
 Text = "",
@@ -16300,33 +16781,53 @@ ZIndex = 50,
 }, holder)
 Corner(b, 14)
 local st = Neon.add(Stroke(b, Theme.Accent, 2, 0.5))
-local ic = Make.icon(b, f.icon, 24)
+local ic = Make.badge(b, f.icon, 26)
 ic.AnchorPoint = Vector2.new(0.5, 0.5)
-ic.Position = UDim2.new(0.5, 0, 0.5, -5)
-ic.ZIndex = 51
-Make.label({
-Size = UDim2.new(1, -4, 0, 12),
-Position = UDim2.new(0, 2, 1, -13),
+ic.Position = UDim2.new(0.5, 0, 0.5, -8)
+ic.ZIndex = 52
+labels[id] = Make.label({
+Size = UDim2.new(1, -4, 0, 14),
+Position = UDim2.new(0, 2, 1, -17),
 Font = Enum.Font.GothamBold,
-TextSize = 8,
-TextColor3 = Theme.Sub,
+TextSize = 9,
+TextColor3 = Theme.Text,
+TextXAlignment = Enum.TextXAlignment.Center,
 TextTruncate = Enum.TextTruncate.AtEnd,
 Text = f.name,
-ZIndex = 51,
+ZIndex = 52,
 }, b)
 local saved = Store.data.pinPos[id]
 local x, y
 if type(saved) == "table" and type(saved.fx) == "number" and type(saved.fy) == "number" then
 x, y = saved.fx * vp.X, saved.fy * vp.Y
 else
-x, y = vp.X - 62, 90 + (slot - 1) * 62
+x, y = vp.X - 68, 90 + (slot - 1) * 66
 end
-b.Position = UDim2.fromOffset(clamp(x, 4, math.max(4, vp.X - 56)), clamp(y, 4, math.max(4, vp.Y - 56)))
+b.Position = UDim2.fromOffset(clamp(x, 4, math.max(4, vp.X - 62)), clamp(y, 4, math.max(4, vp.Y - 62)))
 buttons[id] = b
 strokes[id] = st
 makeDraggable(b, b, {
 margin = 4,
 onTap = function()
+if f.kind == "menu" then
+-- A side menu opens as a small panel by the button, not inside the main window: its run is called
+-- with page opening redirected, and the page it asked for is shown in the panel instead.
+local asked
+local realOpen = Pages.open
+Pages.open = function(pageId)
+asked = pageId
+return true
+end
+guard(f.name, function()
+if f.run then
+f.run(nil, f)
+end
+end)
+Pages.open = realOpen
+if asked then
+openMini(asked, b, id, f.name)
+end
+else
 guard(f.name, function()
 if f.kind == "toggle" then
 f.set(not f.state)
@@ -16334,6 +16835,7 @@ elseif f.run then
 f.run(nil, f)
 end
 end)
+end
 Fx.pulse(b)
 paintButton(id)
 end,
@@ -16375,7 +16877,10 @@ end
 end
 rebuild()
 onCleanup(function()
+App.docMini()
+App.docMini = nil
 App.refreshPins = nil
+miniGui:Destroy()
 pinGui:Destroy()
 end)
 end
