@@ -1,0 +1,1137 @@
+-- [[BerkemSS]] --
+local pGui = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+if pGui:FindFirstChild("BerkemSS") then pGui.BerkemSS:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BerkemSS"
+ScreenGui.Parent = pGui
+ScreenGui.ResetOnSpawn = false
+
+-- "💀" MENÜ AÇMA/KAPAMA BUTONU
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Name = "MenuToggle"
+ToggleButton.Parent = ScreenGui
+ToggleButton.Position = UDim2.new(0.05, 0, 0.2, 0)
+ToggleButton.Size = UDim2.new(0, 60, 0, 60)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(0,0,0)
+ToggleButton.Text = ":)"
+ToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleButton.TextSize = 22
+ToggleButton.Font = Enum.Font.SourceSansBold
+local UICornerBtn = Instance.new("UICorner", ToggleButton)
+UICornerBtn.CornerRadius = UDim.new(0.5, 0)
+
+-- ANA PANEL FRAME
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Parent = ScreenGui
+MainFrame.Position = UDim2.new(0.35, 0, 0.15, 0)
+MainFrame.Size = UDim2.new(0, 290, 0, 450)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+MainFrame.Active = true
+MainFrame.Visible = false
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0.04, 0)
+
+ToggleButton.MouseButton1Click:Connect(function() MainFrame.Visible = not MainFrame.Visible end)
+
+MainFrame.BackgroundTransparency = 0.15 -- Hafif transparanlık
+-- İstersen MainFrame'in içine bir "UIStroke" (kenarlık) ekleyerek daha keskin görünmesini sağlayabilirsin:
+local UIStroke = Instance.new("UIStroke", MainFrame)
+UIStroke.Color = Color3.fromRGB(40, 40, 40)
+UIStroke.Thickness = 1.5
+
+-- BAŞLIK
+local Title = Instance.new("TextLabel")
+Title.Parent = MainFrame
+Title.Size = UDim2.new(1, 0, 0, 45)
+Title.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+Title.Text = [[BerkemSS :)
+]]
+Title.TextColor3 = Color3.fromRGB(255, 215, 0)
+Title.TextSize = 16
+Title.Font = Enum.Font.SourceSansBold
+Instance.new("UICorner", Title).CornerRadius = UDim.new(0.1, 0)
+
+-- ESKİSİNİ SİL VE BUNU YAPIŞTIR
+local ScrollFrame = Instance.new("ScrollingFrame")
+ScrollFrame.Name = "MainScroll"
+ScrollFrame.Parent = MainFrame
+ScrollFrame.Size = UDim2.new(1, 0, 1, -50) -- MainFrame'in içini tam kaplasın
+ScrollFrame.Position = UDim2.new(0, 0, 0, 50)
+ScrollFrame.BackgroundTransparency = 1
+ScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0) -- Otomatik boyuta bırakıyoruz
+ScrollFrame.ScrollBarThickness = 8
+ScrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+
+local UIListLayout = Instance.new("UIListLayout", ScrollFrame)
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIListLayout.Padding = UDim.new(0, 6)
+
+-- PANEL VE BUTON SÜRÜKLEME SİSTEMİ
+local function makeDraggable(obj)
+    local dragToggle, dragInput, dragStart, startPos
+    obj.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragToggle = true dragStart = input.Position startPos = obj.Position
+        end
+    end)
+    obj.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
+    end)
+    game:GetService("UserInputService").InputChanged:Connect(function(input)
+        if input == dragInput and dragToggle then
+            local delta = input.Position - dragStart
+            obj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    obj.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragToggle = false end end)
+end
+makeDraggable(ToggleButton)
+makeDraggable(MainFrame)
+
+-- HİLE DEĞİŞKENLERİ
+espColor = Color3.fromRGB(255, 0, 0)
+targetName = "all"
+flySpeed = 50
+espActive = false     -- Bunu ekle
+detailedEsp = false   -- Bunu ekle
+
+
+-- GLOBAL BUTON VE ARAÇ FABRİKASI (Her Özelliği Görünür Kılan Motor)
+-- YAN MENÜ OLUŞTURMA FONKSİYONU
+local function createSideMenu(sideMenuName, toggleBtnText)
+    -- Yan Menü Ana Frame
+    local sideMenu = Instance.new("Frame", MainFrame)
+    sideMenu.Name = sideMenuName
+    sideMenu.Size = UDim2.new(0, 200, 0, 450)
+    sideMenu.Position = UDim2.new(1, 10, 0, 0) -- MainFrame'in sağında
+    sideMenu.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+    sideMenu.Visible = false
+    Instance.new("UICorner", sideMenu).CornerRadius = UDim.new(0.04, 0)
+    Instance.new("UIStroke", sideMenu).Color = Color3.fromRGB(40, 40, 40)
+
+    -- Topbar (Başlık kısmı)
+    local topBar = Instance.new("Frame", sideMenu)
+    topBar.Name = "TopBar"
+    topBar.Size = UDim2.new(1, 0, 0, 40)
+    topBar.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    Instance.new("UICorner", topBar).CornerRadius = UDim.new(0.1, 0)
+    
+    -- İçerik Listesi (Scrolling)
+    local scroll = Instance.new("ScrollingFrame", sideMenu)
+    scroll.Size = UDim2.new(1, 0, 1, -45)
+    scroll.Position = UDim2.new(0, 0, 0, 45)
+    scroll.BackgroundTransparency = 1
+    scroll.ScrollBarThickness = 4
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    Instance.new("UIListLayout", scroll).Padding = UDim.new(0, 5)
+
+    -- Hatalı olan satırı bununla değiştir:
+createButton(toggleBtnText .. " [↑↓]", function()
+    sideMenu.Visible = not sideMenu.Visible
+end)
+
+
+    return sideMenu, scroll, topBar
+end
+
+-- YAN MENÜ İÇİNE BUTON EKLEME FONKSİYONU
+local function addSubButton(scroll, text, callback)
+    local btn = Instance.new("TextButton", scroll)
+    btn.Size = UDim2.new(1, -10, 0, 35) -- Scroll içinde düzgün durması için ufak boşluk
+    btn.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+    btn.Text = text
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 13
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.2, 0)
+    
+    -- Hover efekti
+    btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(60, 60, 65) end)
+    btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(40, 40, 45) end)
+    
+    -- Tıklama işlemi
+    btn.MouseButton1Click:Connect(function() pcall(callback, btn) end)
+    
+    return btn
+end
+
+-- YAN MENÜ İÇİNE TOGGLE BUTON EKLEME FONKSİYONU
+local function addSubToggle(scroll, text, callback)
+    local state = false
+    local btn = Instance.new("TextButton", scroll)
+    btn.Size = UDim2.new(1, -10, 0, 35)
+    btn.BackgroundColor3 = Color3.fromRGB(220, 53, 69) -- Başlangıç: KIRMIZI (OFF)
+    btn.Text = text .. " [OFF]"
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 13
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.2, 0)
+    
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        -- Renk ve Yazı Güncelleme
+        btn.BackgroundColor3 = state and Color3.fromRGB(40, 167, 69) or Color3.fromRGB(220, 53, 69)
+        btn.Text = state and text .. " [ON]" or text .. " [OFF]"
+        
+        -- Fonksiyonu çalıştır
+        task.spawn(function() pcall(callback, state) end)
+    end)
+    
+    return btn
+end
+
+-- YAN MENÜ İÇİNE TEXTBOX EKLEME FONKSİYONU
+local function addSubTextBox(scroll, placeholder, callback)
+    local box = Instance.new("TextBox", scroll)
+    box.Size = UDim2.new(1, -10, 0, 35)
+    box.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+    box.PlaceholderText = placeholder
+    box.Text = ""
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.PlaceholderColor3 = Color3.fromRGB(160, 160, 160)
+    box.Font = Enum.Font.SourceSans
+    box.TextSize = 13
+    box.ClearTextOnFocus = false
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0.2, 0)
+    
+    -- Kullanıcı metni girip işlem bittiğinde tetiklenir
+    box.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            pcall(callback, box.Text)
+        end
+    end)
+    
+    return box
+end
+
+-- YAN MENÜ TOPBARINA BUTON EKLEME
+local function addTopButton(topBar, text, callback)
+    -- TopBar içinde butonları sağa doğru dizmek için bir layout ekleyelim
+    if not topBar:FindFirstChild("TopLayout") then
+        local layout = Instance.new("UIListLayout", topBar)
+        layout.Name = "TopLayout"
+        layout.FillDirection = Enum.FillDirection.Horizontal
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+        layout.Padding = UDim.new(0, 5)
+        layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    end
+
+    local btn = Instance.new("TextButton", topBar)
+    btn.Size = UDim2.new(0, 35, 1, -8) -- Topbarın içine tam sığacak şekilde
+    btn.BackgroundColor3 = Color3.fromRGB(50, 50, 55)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 12
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.3, 0)
+    
+    btn.MouseButton1Click:Connect(function() pcall(callback, btn) end)
+    
+    return btn
+end
+
+-- YAN MENÜ TOPBARINA TOGGLE BUTON EKLEME
+local function addTopToggle(topBar, text, callback)
+    -- Eğer Layout yoksa oluştur (5. maddede eklediysen tekrar oluşmaz)
+    if not topBar:FindFirstChild("TopLayout") then
+        local layout = Instance.new("UIListLayout", topBar)
+        layout.Name = "TopLayout"
+        layout.FillDirection = Enum.FillDirection.Horizontal
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+        layout.Padding = UDim.new(0, 5)
+        layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    end
+
+    local state = false
+    local btn = Instance.new("TextButton", topBar)
+    btn.Size = UDim2.new(0, 35, 1, -8)
+    btn.BackgroundColor3 = Color3.fromRGB(220, 53, 69) -- OFF rengi
+    btn.Text = text
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 10 -- Yer kaplamaması için biraz küçük
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.3, 0)
+    
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        btn.BackgroundColor3 = state and Color3.fromRGB(40, 167, 69) or Color3.fromRGB(220, 53, 69)
+        task.spawn(function() pcall(callback, state) end)
+    end)
+    
+    return btn
+end
+
+-- YAN MENÜ TOPBARINA TEXTBOX EKLEME
+local function addTopTextBox(topBar, placeholder, callback)
+    -- Topbar içinde butonları/kutuları sağa dizmek için Layout kontrolü
+    if not topBar:FindFirstChild("TopLayout") then
+        local layout = Instance.new("UIListLayout", topBar)
+        layout.Name = "TopLayout"
+        layout.FillDirection = Enum.FillDirection.Horizontal
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+        layout.Padding = UDim.new(0, 5)
+        layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    end
+
+    local box = Instance.new("TextBox", topBar)
+    box.Size = UDim2.new(0, 80, 1, -8) -- TopBar'a uygun kompakt boyut
+    box.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+    box.PlaceholderText = placeholder
+    box.Text = ""
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.PlaceholderColor3 = Color3.fromRGB(160, 160, 160)
+    box.Font = Enum.Font.SourceSans
+    box.TextSize = 12
+    box.ClearTextOnFocus = false
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0.3, 0)
+    
+    -- Enter'a basıldığında veya kutu dışına tıklandığında çalışır
+    box.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            pcall(callback, box.Text)
+        end
+    end)
+    
+    return box
+end
+
+-- BUTON YANI EKLEME MOTORU (Tüm yan elemanların anası)
+local function createSideActionList(parentBtn)
+    local sideList = Instance.new("Frame", parentBtn)
+    sideList.Name = "SideActionList"
+    sideList.Size = UDim2.new(0, 100, 1, 0) -- Buton yüksekliğine eşittir
+    sideList.Position = UDim2.new(1, 5, 0, 0) -- Butonun sağında
+    sideList.BackgroundTransparency = 1
+    sideList.Visible = true -- İstersen bunu false yapıp butona basınca true yapabilirsin
+    
+    local layout = Instance.new("UIListLayout", sideList)
+    layout.FillDirection = Enum.FillDirection.Horizontal
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+    layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    layout.Padding = UDim.new(0, 5)
+    
+    return sideList
+end
+
+-- 1. BUTON YANI BUTON EKLEME
+local function addSideButton(parentBtn, text, callback)
+    local list = parentBtn:FindFirstChild("SideActionList") or createSideActionList(parentBtn)
+    local btn = Instance.new("TextButton", list)
+    btn.Size = UDim2.new(0, 30, 0.8, 0) -- Küçük buton boyutu
+    btn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+    btn.Text = text
+    btn.TextColor3 = Color3.new(1,1,1)
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.3, 0)
+    btn.MouseButton1Click:Connect(function() pcall(callback) end)
+    return btn
+end
+
+-- 2. BUTON YANI TOGGLE EKLEME
+local function addSideToggle(parentBtn, text, callback)
+    local list = parentBtn:FindFirstChild("SideActionList") or createSideActionList(parentBtn)
+    local state = false
+    local btn = Instance.new("TextButton", list)
+    btn.Size = UDim2.new(0, 40, 0.8, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(220, 53, 69)
+    btn.Text = text
+    btn.TextColor3 = Color3.new(1,1,1)
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.3, 0)
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        btn.BackgroundColor3 = state and Color3.fromRGB(40, 167, 69) or Color3.fromRGB(220, 53, 69)
+        pcall(callback, state)
+    end)
+    return btn
+end
+
+-- 3. BUTON YANI TEXTBOX EKLEME
+local function addSideTextBox(parentBtn, placeholder, callback)
+    local list = parentBtn:FindFirstChild("SideActionList") or createSideActionList(parentBtn)
+    local box = Instance.new("TextBox", list)
+    box.Size = UDim2.new(0, 60, 0.8, 0)
+    box.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+    box.PlaceholderText = placeholder
+    box.Text = ""
+    box.TextColor3 = Color3.new(1,1,1)
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0.3, 0)
+    box.FocusLost:Connect(function(enter) if enter then pcall(callback, box.Text) end end)
+    return box
+end
+
+local function createButton(text, callback)
+    local btn = Instance.new("TextButton", ScrollFrame)
+    btn.Size = UDim2.new(1, 0, 0, 35)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 14
+    -- createButton fonksiyonunun içine ekle:
+btn.MouseEnter:Connect(function()
+    btn.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+end)
+btn.MouseLeave:Connect(function()
+    btn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+end)
+
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.2, 0)
+    btn.MouseButton1Click:Connect(function() pcall(callback, btn) end)
+    return btn
+end
+
+local function createToggle(text, callback)
+    local state = false
+    local btn = Instance.new("TextButton", ScrollFrame)
+    btn.Size = UDim2.new(1, 0, 0, 35)
+    btn.BackgroundColor3 = Color3.fromRGB(220, 53, 69) -- KIRMIZI
+    btn.Text = text .. " [OFF]"
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 14
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0.2, 0)
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        btn.BackgroundColor3 = state and Color3.fromRGB(40, 167, 69) or Color3.fromRGB(220, 53, 69) -- YEŞİL / KIRMIZI
+        btn.Text = state and text .. " [ON]" or text .. " [OFF]"
+        task.spawn(function() pcall(callback, state) end)
+    end)
+    return btn
+end
+
+local function createTextBox(placeholder, callback)
+    local box = Instance.new("TextBox", ScrollFrame)
+    box.Size = UDim2.new(1, 0, 0, 35)
+    box.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+    box.PlaceholderText = placeholder
+    box.Text = ""
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.PlaceholderColor3 = Color3.fromRGB(160, 160, 160)
+    box.Font = Enum.Font.SourceSans
+    box.TextSize = 14
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0.2, 0)
+    box.FocusLost:Connect(function() pcall(callback, box.Text) end)
+    return box
+end
+
+-- getTarget fonksiyonunu bununla değiştir
+local function getTarget()
+    local targetList = {} -- Boş bir tablo oluştur
+    
+    if targetName == "all" then
+        return game.Players:GetPlayers() -- "all" ise herkesi döndür
+    else
+        local playerFound = game.Players:FindFirstChild(targetName)
+        if playerFound then
+            table.insert(targetList, playerFound) -- Sadece onu tabloya ekle
+        end
+    end
+    
+    return targetList -- Her zaman bir tablo döner
+end
+
+
+
+local function createSlider(text, min, max, callback)
+    local slider = Instance.new("Frame", ScrollFrame)
+    slider.Size = UDim2.new(1, 0, 0, 40)
+    slider.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    
+    local label = Instance.new("TextLabel", slider)
+    label.Size = UDim2.new(0.5, 0, 1, 0)
+    label.Text = text
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.BackgroundTransparency = 1
+    
+    local bar = Instance.new("TextButton", slider)
+    bar.Size = UDim2.new(0.4, 0, 0.6, 0)
+    bar.Position = UDim2.new(0.55, 0, 0.2, 0)
+    bar.Text = "Değer"
+    bar.MouseButton1Click:Connect(function()
+        -- Buraya basit bir değer girişi yapabilirsin
+        local val = tonumber(game:GetService("UserInputService"):GetMouseLocation().X) -- Basit mantık
+        pcall(callback, val)
+    end)
+    return slider
+end
+
+-- ARAMA ÇUBUĞU
+local SearchBox = Instance.new("TextBox")
+SearchBox.Name = "SearchBox"
+SearchBox.Parent = MainFrame
+SearchBox.Size = UDim2.new(1, -10, 0, 30)
+SearchBox.Position = UDim2.new(0, 5, 0, 50)
+SearchBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+SearchBox.PlaceholderText = "Search..."
+SearchBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+SearchBox.Text = ""
+Instance.new("UICorner", SearchBox).CornerRadius = UDim.new(0.2, 0)
+
+-- Arama Mantığı
+SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    local text = SearchBox.Text:lower()
+    for _, btn in pairs(ScrollFrame:GetChildren()) do
+        if btn:IsA("TextButton") or btn:IsA("TextBox") then
+            if text == "" or string.find(btn.Name:lower(), text) or string.find(btn.Text:lower(), text) or (btn:IsA("TextBox") and string.find(btn.PlaceholderText:lower(), text)) then
+                btn.Visible = true
+            else
+                btn.Visible = false
+            end
+        end
+    end
+end)
+
+-- ==================== MODÜLLER ====================
+ -- [YAN EKRAN HEDEF SEÇİCİ - ENTEGRE]
+
+local playerListFrame = Instance.new("ScrollingFrame")
+playerListFrame.Name = "PlayerListFrame"
+playerListFrame.Size = UDim2.new(0, 200, 0, 300)
+playerListFrame.Position = UDim2.new(1, 10, 0, 0) -- MainFrame'in sağında
+playerListFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+playerListFrame.ScrollBarThickness = 6
+playerListFrame.Visible = false 
+playerListFrame.Parent = MainFrame -- Senin scriptindeki ana frame
+
+local layout = Instance.new("UIListLayout", playerListFrame)
+layout.Padding = UDim.new(0, 5)
+-- Oyuncuları listeleyen ana fonksiyon
+local function updatePlayerList()
+    -- 1. Eskileri temizle
+    for _, child in pairs(playerListFrame:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+
+    -- 2. Oyuncuları listele
+    for _, player in pairs(game.Players:GetPlayers()) do
+        if player ~= game.Players.LocalPlayer then
+            -- Satır oluştur
+            local row = Instance.new("Frame", playerListFrame)
+            row.Size = UDim2.new(1, -10, 0, 45)
+            row.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+            Instance.new("UICorner", row).CornerRadius = UDim.new(0.2, 0)
+            
+            -- Profil Resmi
+            local icon = Instance.new("ImageLabel", row)
+            icon.Size = UDim2.new(0, 40, 1, 0)
+            icon.BackgroundTransparency = 1
+            icon.Image = game.Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+            
+            -- İsim
+            local nameLabel = Instance.new("TextLabel", row)
+            nameLabel.Text = player.Name
+            nameLabel.Position = UDim2.new(0, 45, 0, 0)
+            nameLabel.Size = UDim2.new(1, -90, 1, 0)
+            nameLabel.BackgroundTransparency = 1
+            nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+            nameLabel.Font = Enum.Font.SourceSansBold
+            nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+            
+            -- Seç Butonu
+            local selectBtn = Instance.new("TextButton", row)
+            selectBtn.Text = "Seç"
+            selectBtn.Position = UDim2.new(1, -45, 0, 0)
+            selectBtn.Size = UDim2.new(0, 40, 1, 0)
+            selectBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+            selectBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            selectBtn.Font = Enum.Font.SourceSansBold
+            Instance.new("UICorner", selectBtn).CornerRadius = UDim.new(0.2, 0)
+            
+            selectBtn.MouseButton1Click:Connect(function()
+                targetName = player.Name
+                playerListFrame.Visible = false
+                print("Hedeflendi: " .. player.Name)
+            end)
+        end
+    end
+end
+
+-- Ana Menüye ekle
+createButton("🎯 Select Target", function()
+    playerListFrame.Visible = not playerListFrame.Visible
+    if playerListFrame.Visible then updatePlayerList() end
+end)
+-- [TÜM OYUNCULAR (ALL)]
+createButton("👥 TARGET ALL", function()
+    targetName = "all"
+    print("🎯 Hedef: ALL")
+end)
+
+-- [RASTGELE OYUNCU (RANDOM)] - BURAYI DÜZELT
+createButton("🎲 RANDOM TARGET", function()
+    local players = game.Players:GetPlayers()
+    local valid = {}
+    for _, p in pairs(players) do 
+        if p ~= game.Players.LocalPlayer then 
+            table.insert(valid, p) 
+        end 
+    end -- Buradaki 'do' hatasını sildim, 'end' ile kapattım
+    
+    if #valid > 0 then
+        targetName = valid[math.random(1, #valid)].Name
+        print("🎲 Hedef: " .. targetName)
+    end
+end)
+
+ 
+-- [GELİŞMİŞ FLY] KAMERA ODAKLI VE CLICK TP UYUMLU SÜRÜM
+_G.FlyActive = false
+local flySpeed = 50 -- İstediğin hıza göre değiştirebilirsin
+
+createToggle("Fly", function(state)
+    _G.FlyActive = state
+    local player = game.Players.LocalPlayer
+    local char = player.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    
+    if not hrp or not humanoid then return end
+    
+    -- Fizik çakışmalarını önlemek için gövdede itici güçler oluşturuyoruz
+    local bg = Instance.new("BodyGyro")
+    local bv = Instance.new("BodyVelocity")
+    
+    if _G.FlyActive then
+        bg.P = 9e4
+        bg.maxTorque = Vector3.new(9e9, 9e9, 9e9)
+        bg.cframe = hrp.CFrame
+        bg.Parent = hrp
+        
+        bv.velocity = Vector3.new(0, 0.1, 0)
+        bv.maxForce = Vector3.new(9e9, 9e9, 9e9)
+        bv.Parent = hrp
+        
+        humanoid.PlatformStand = true -- Karakterin normal yürüme animasyonunu askıya al
+        
+        -- Ana Uçuş Döngüsü
+        task.spawn(function()
+            while _G.FlyActive and char and hrp and bv.Parent do
+                local camera = workspace.CurrentCamera
+                local moveDirection = humanoid.MoveDirection -- Joystick veya WASD yönü
+                
+                if moveDirection.Magnitude > 0 then
+                    -- Joystick ileri itildiğinde kameranın baktığı tam yönü (LookVector) referans alıyoruz
+                    -- Böylece yukarı bakarsan yukarı, aşağı bakarsan aşağı uçar!
+                    local camCFrame = camera.CFrame
+                    local direction = Vector3.new(0,0,0)
+                    
+                    -- Klavye veya Joystick girdilerini kamera açısıyla eşleştirme
+                    if moveDirection:Dot(camCFrame.LookVector) > 0.5 or moveDirection.Magnitude > 0 then
+                        direction = camCFrame.LookVector * moveDirection.Magnitude
+                    end
+                    
+                    bv.velocity = direction * flySpeed
+                else
+                    -- Hiçbir tuşa basılmıyorsa havada asılı kal (Kaymayı önle)
+                    bv.velocity = Vector3.new(0, 0, 0)
+                end
+                
+                -- Karakterin yüzü her zaman kameranın baktığı yöne döner
+                bg.cframe = camera.CFrame
+                task.wait()
+            end
+            
+            -- Sürüm Kapatıldığında Temizlik Yap
+            bg:Destroy()
+            bv:Destroy()
+            if humanoid then humanoid.PlatformStand = false end
+        end)
+    else
+        -- Eğer döngü dışından kapatılırsa nesneleri temizle
+        if hrp:FindFirstChildOfClass("BodyGyro") then hrp:FindFirstChildOfClass("BodyGyro"):Destroy() end
+        if hrp:FindFirstChildOfClass("BodyVelocity") then hrp:FindFirstChildOfClass("BodyVelocity"):Destroy() end
+        humanoid.PlatformStand = false
+    end
+end)
+
+
+-- [3] FLY HIZ AYARLAMA
+createTextBox("3. Set FlySpeed...", function(val)
+    if tonumber(val) then flySpeed = tonumber(val) end
+end)
+
+-- [4] HIZ AYARLAMA (WALKSPEED)
+createTextBox("4. Set WalkSpeed...", function(val)
+    local num = tonumber(val)
+    if num then game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid").WalkSpeed = num end
+end)
+
+-- [5] ZIPLAMA GÜCÜ AYARLAMA
+createTextBox("5. Set JumpPower...", function(val)
+    local num = tonumber(val) local hum = game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if num and hum then hum.UseJumpPower = true hum.JumpPower = num end
+end)
+
+-- ESP MOTORU ALTYAPISI
+local function updateESP()
+    -- 1. Temizlik aşaması (Güvenli)
+    for _, p in pairs(game.Players:GetPlayers()) do
+        if p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+            local old = p.Character.HumanoidRootPart:FindFirstChild("BerkemESP")
+            if old then old:Destroy() end
+        end
+    end
+
+    if not espActive then return end
+
+    -- 2. Hedefleri al
+    local targets = getTarget()
+    
+    -- 3. HATA KORUMASI: Eğer targets tablo değilse (örneğin nil dönüyorsa), döngüyü atla
+    if type(targets) ~= "table" then return end
+
+    for _, p in pairs(targets) do
+        -- p'nin geçerli bir oyuncu olduğundan emin ol
+        if p and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+            local hrp = p.Character.HumanoidRootPart
+            local bbg = Instance.new("BillboardGui", hrp)
+            bbg.Name = "BerkemESP"
+            bbg.AlwaysOnTop = true
+            bbg.Size = UDim2.new(0, 120, 0, 40)
+            
+            local tl = Instance.new("TextLabel", bbg)
+            tl.Size = UDim2.new(1, 0, 1, 0)
+            tl.BackgroundTransparency = 1
+            tl.TextColor3 = espColor
+            tl.TextSize = 13
+            tl.Font = Enum.Font.SourceSansBold
+            
+            -- Can bilgisini alırken de bir kontrol ekleyelim
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            local hpText = hum and (" [HP: " .. math.floor(hum.Health) .. "]") or ""
+            tl.Text = detailedEsp and (p.Name .. hpText) or p.Name
+        end
+    end
+end
+
+
+-- [6] ESP (SADECE HEDEFTEKİLER)
+createToggle("6. ESP", function(state)
+    espActive = state while espActive do updateESP() task.wait(0.6) end updateESP()
+end)
+
+-- [7] DETAYLI ESP (CAN GÖSTERGESİ)
+createToggle("7. Detailed ESP(SHOW HEART)", function(state)
+    detailedEsp = state updateESP()
+end)
+
+-- [8] ESP RENK DEĞİŞTİRİCİ
+createButton("8. Change Esp Color(Red/Green)", function()
+    espColor = espColor == Color3.fromRGB(255,0,0) and Color3.fromRGB(0,255,0) or Color3.fromRGB(255,0,0)
+    updateESP()
+end)
+  
+-- [9] NOCLIP
+local noclip = false
+game:GetService("RunService").Stepped:Connect(function()
+    if noclip and game.Players.LocalPlayer.Character then
+        for _, v in pairs(game.Players.LocalPlayer.Character:GetDescendants()) do if v:IsA("BasePart") then v.CanCollide = false end end
+    end
+end)
+createToggle("9. Noclip", function(state) noclip = state end)
+
+-- [10] SUPERCLIP
+local superclip = false
+game:GetService("RunService").Heartbeat:Connect(function()
+    if superclip and game.Players.LocalPlayer.Character then
+        for _, v in pairs(game.Players.LocalPlayer.Character:GetDescendants()) do if v:IsA("BasePart") then v.CanCollide = false v.Velocity = Vector3.new(0,0,0) end end
+    end
+end)
+createToggle("10. Superclip", function(state) superclip = state end)
+
+-- [11] GRAVITY (YERÇEKİMİ)
+createToggle("11. UnGravity", function(state) game.Workspace.Gravity = state and 0 or 196.2 end)
+
+-- [12] SONSUZ ZIPLAMA(İNFİNİTE JUMP)
+local infJump = false
+game:GetService("UserInputService").JumpRequest:Connect(function()
+    if infJump then local hum = game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid") if hum then hum:ChangeState("Jumping") end end
+end)
+createToggle("12. Infinite Jump", function(state) infJump = state end)
+
+-- [13] Anti-AFK (Kick Engelleme)
+createToggle("13. Anti-AFK", function(state)
+    if state then
+        game.Players.LocalPlayer.Idled:Connect(function()
+            game:GetService("VirtualUser"):Button2Down(Vector2.new(0,0), workspace.CurrentCamera.CFrame) task.wait(1)
+            game:GetService("VirtualUser"):Button2Up(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+        end)
+    end
+end)
+-- ===============
+
+-- [14] ANINDA ETKİLEŞİM (PROXIMITY PROMPT BYPASS)
+local promptBypass = false
+task.spawn(function()
+    while true do
+        if promptBypass then
+            pcall(function()
+                for _, v in pairs(workspace:GetDescendants()) do
+                    if v:IsA("ProximityPrompt") then v.HoldDuration = 0 end
+                end
+            end)
+        end
+        task.wait(1)
+    end
+end)
+createToggle("14. Instant Interact", function(state) promptBypass = state end)
+
+-- [15] AUTOMATIC TOOL CLICKER (OTO KASILMA)
+local autoClicker = false
+createToggle("15. Auto Clicker", function(state)
+    autoClicker = state
+    while autoClicker do
+        pcall(function()
+            local tool = game.Players.LocalPlayer.Character:FindFirstChildOfClass("Tool")
+            if tool then tool:Activate() end
+        end)
+        task.wait(0.1)
+    end
+end)
+-- [16] MOBILE FPS BOOSTER (LAG FIX)
+createButton("16. Mobile FPS Booster", function()
+    pcall(function()
+        game:GetService("Lighting").GlobalShadows = false
+        for _, v in pairs(workspace:GetDescendants()) do
+            if v:IsA("Decal") or v:IsA("Texture") then
+                v:Destroy()
+            elseif v:IsA("BasePart") then
+                v.Material = Enum.Material.SmoothPlastic
+                v.Reflectance = 0
+            end
+        end
+    end)
+end)
+
+-- [17] CHAMS ESP (Duvar Arkası Gövde Parlatma - DÜZELTİLDİ)
+local chamsActive = false
+createToggle("17. Chams ESP", function(state)
+    chamsActive = state
+    while chamsActive do
+        task.wait(1)
+        pcall(function()
+            -- targets değişkenini getTarget() fonksiyonundan alıyoruz (önceki modüllerinde tanımlıydı)
+            local targets = getTarget() 
+            for _, p in pairs(targets) do
+                if p.Character and not p.Character:FindFirstChild("BerkemChams") then
+                    local hl = Instance.new("Highlight", p.Character)
+                    hl.Name = "BerkemChams"
+                    hl.FillColor = Color3.fromRGB(255, 215, 0)
+                    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                    hl.FillTransparency = 0.4
+                end
+            end
+        end)
+    end
+    -- Modu kapatınca highlightları sil
+    for _, p in pairs(game.Players:GetPlayers()) do
+        if p.Character and p.Character:FindFirstChild("BerkemChams") then
+            p.Character.BerkemChams:Destroy()
+        end
+    end
+end)
+
+
+-- [18] FULLBRIGHT (Haritadaki Tüm Karanlığı ve Sisi Kaldırır)
+local fullBright = false
+createToggle("18. FullBright", function(state)
+    fullBright = state
+    pcall(function()
+        if fullBright then
+            game:GetService("Lighting").Ambient = Color3.fromRGB(255, 255, 255)
+            game:GetService("Lighting").Brightness = 2
+            game:GetService("Lighting").ClockTime = 14
+        else
+            game:GetService("Lighting").Ambient = Color3.fromRGB(128, 128, 128)
+            game:GetService("Lighting").Brightness = 1
+        end
+    end)
+end)
+
+-- [19] TELEPORT TO TARGET (1. Özellikten Seçtiğin Hedefe Anında Işınlar)
+createButton("19. Teleport To Target", function()
+    pcall(function()
+        local targets = getTarget()
+        local targetChar = targets[1] and targets[1].Character
+        local myHrp = game.Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if myHrp and targetChar and targetChar:FindFirstChild("HumanoidRootPart") then
+            myHrp.CFrame = targetChar.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3)
+        end
+    end)
+end)
+
+-- [20] REJOIN SERVER (Aynı Sunucuya Çık-Yap Yapmadan Yeniden Bağlanır)
+createButton("20. Rejoin", function()
+    local ts = game:GetService("TeleportService")
+    local p = game.Players.LocalPlayer
+    pcall(function()
+        ts:TeleportToPlaceInstance(game.PlaceId, game.JobId, p)
+    end)
+end)
+-- ==================== BERKEMSS ELİT UTILITY PAKETİ (DEVAMI) ====================
+-- [21] SERVER HOP (SUNUCU DEĞİŞTİRME - EKLENDİ)
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+
+createButton("21. Server Hop", function()
+    pcall(function()
+        TeleportService:Teleport(game.PlaceId, Players.LocalPlayer)
+    end)
+end)
+
+
+-- [22] ANTI-SEAT (Koltuk İptali)
+-- Haritada fly veya noclip ile gezerken arabalara, sandalyelere falan istemeden oturup buga girmene kalıcı çözüm!
+local antiSeat = false
+createToggle("22. Anti-Seat", function(state)
+    antiSeat = state
+    while antiSeat do
+        pcall(function()
+            local char = game.Players.LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.SeatPart then
+                hum.Sit = false
+                hum.SeatPart.CanTouch = false
+            end
+        end)
+        task.wait(0.1)
+    end
+end)
+
+-- [23] BTOOLS - DELETE TOOL (Yerel Engel Kaldırıcı)
+-- Envanterine bir çekiç verir. Haritada önüne çıkan, geçmeni engelleyen duvarlara, kapılara tıkla ve yok et!
+createButton("23. BTools", function()
+    local mouse = game.Players.LocalPlayer:GetMouse()
+    local tool = Instance.new("Tool")
+    tool.Name = "🔨 Break Tool"
+    tool.RequiresHandle = false
+    tool.Activated:Connect(function()
+        if mouse.Target then
+            mouse.Target:Destroy()
+        end
+    end)
+    tool.Parent = game.Players.LocalPlayer.Backpack
+end)
+
+-- [24] IŞINLANMA ALETİ (TELEPORT TOOL)
+createButton("24. Give Teleport Tool", function()
+    local player = game.Players.LocalPlayer
+    
+    -- Önce elinde alet var mı diye bak, yoksa oluştur
+    local tool = player.Character:FindFirstChild("BerkemSS_Teleporter")
+    if not tool then
+        tool = Instance.new("Tool")
+        tool.Name = "BerkemSS_Teleporter"
+        tool.RequiresHandle = false -- Handle (parça) olmadan çalışır, daha kolay
+        tool.Parent = player.Backpack
+        
+        -- Tıklama olayını bağla
+        tool.Activated:Connect(function()
+            local mouse = player:GetMouse()
+            local char = player.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            
+            if mouse.Target and hrp then
+                -- 🔥 KRİTİK KORUMA: Eğer tıkladığın şey senin karakterinin bir parçasıysa, İPTAL ET!
+                -- Bu, fizik motorunun çökmesini engeller.
+                if mouse.Target:IsDescendantOf(char) then
+                    warn("Kendine ışınlanamazsın!") -- Konsolda hata mesajı verir
+                    return -- Fonksiyonu durdur
+                end
+                
+                -- Sorun yoksa ışınla
+                hrp.CFrame = CFrame.new(mouse.Hit.p + Vector3.new(0, 3.5, 0))
+            end
+        end)
+    end
+end)
+-- [25] AUTO-TELEPORT (HEDEFİ TAKİP ET)
+local autoTeleport = false
+createToggle("25. AutoTeleport", function(state)
+    autoTeleport = state
+    local player = game.Players.LocalPlayer
+    
+    while autoTeleport do
+        local targets = getTarget()
+        local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        
+        if hrp and #targets > 0 then
+            -- Listedeki ilk hedefi al (targetName'e göre filtrelenmiş liste)
+            local target = targets[1] 
+            local targetHrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+            
+            if targetHrp then
+                -- Hedefin tam üstüne veya yanına ışınlan
+                hrp.CFrame = targetHrp.CFrame + Vector3.new(0, 2, 0)
+            end
+        end
+        
+        task.wait(0.2) -- 0.2 saniye gecikme, oyunun "kasmaması" için ideal
+    end
+end)
+
+-- [26] TARGET LOCK (Kamera Hedefi İzle - Kamera Devretme)
+local isLocking = false
+local RunService = game:GetService("RunService")
+local Camera = workspace.CurrentCamera
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+
+createToggle("26. Target Lock", function(state)
+    isLocking = state
+    
+    if isLocking then
+        task.spawn(function()
+            while isLocking do
+                local targets = getTarget()
+                local target = targets[1]
+                
+                -- Kamera odağını (Subject) hedef oyuncunun Humanoid'ine çeviriyoruz
+                if target and target.Character and target.Character:FindFirstChild("Humanoid") then
+                    Camera.CameraSubject = target.Character.Humanoid
+                end
+                
+                -- Karakterin hareket etmesin diye konumunu kilitliyoruz (opsiyonel)
+                if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                    LocalPlayer.Character.HumanoidRootPart.Anchored = true
+                end
+                
+                RunService.RenderStepped:Wait()
+            end
+        end)
+    else
+        -- Kapatınca kamerayı tekrar kendi karakterine döndür
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+            Camera.CameraSubject = LocalPlayer.Character.Humanoid
+        end
+        -- Karakteri serbest bırak
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+            LocalPlayer.Character.HumanoidRootPart.Anchored = false
+        end
+    end
+end)
+
+-- MULTİ-AUTO TELEPORT ÖZELLİĞİ (Universe🌌)
+createToggle("27. Multi-AutoTeleport", function(state)
+    -- _G["Auto Teleport"] durumunu güncelleyelim (Opsiyonel ama iyi olur)
+    _G["Auto Teleport"] = state
+    
+    if state then
+        -- Döngüyü başlat
+        task.spawn(function()
+            local Players = game:GetService("Players")
+            local LocalPlayer = Players.LocalPlayer
+            
+            while _G["Auto Teleport"] do
+                local allPlayers = Players:GetPlayers()
+                
+                for _, targetPlayer in pairs(allPlayers) do
+                    -- Eğer toggle kapatılırsa döngüden hemen çık
+                    if not _G["Auto Teleport"] then break end
+                    
+                    -- Hedef kontrolü
+                    if targetPlayer ~= LocalPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                        
+                        -- CFrame transferi
+                        pcall(function()
+                            LocalPlayer.Character.HumanoidRootPart.CFrame = targetPlayer.Character.HumanoidRootPart.CFrame
+                        end)
+                        
+                        -- Sen istedin, 0.1 saniye bekleme
+                        task.wait(0.25)
+                    end
+                end
+                task.wait(0.5) -- Her tam turdan sonra kısa bir es
+            end
+        end)
+    end
+end)
+
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game.Players
+local localPlayer = Players.LocalPlayer
+
+local isBhopEnabled = false
+local bhopConnection = nil
+
+createToggle("BunnyHop", function(state)
+    isBhopEnabled = state
+    
+    if isBhopEnabled then
+        -- Eğer önceden kalan bir bağlantı varsa temizle
+        if bhopConnection then bhopConnection:Disconnect() end
+        
+        bhopConnection = RunService.RenderStepped:Connect(function()
+            if not isBhopEnabled then return end
+            
+            local character = localPlayer.Character
+            if character then
+                local humanoid = character:FindFirstChildOfClass("Humanoid")
+                local rootPart = character:FindFirstChild("HumanoidRootPart")
+                
+                if humanoid and rootPart then
+                    -- Eğer karakter yere basıyorsa ve boşluk tuşuna basılı tutuyorsa (veya otomatik zıplama)
+                    if humanoid.FloorMaterial ~= Enum.Material.Air then
+                        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+                    end
+                end
+            end
+        end)
+    else
+        -- MOD KAPATILDIĞINDA YAPilACAKLAR:
+        -- 1. Döngüyü tamamen kopar (İşte kapanmamasının sebebi genelde buranın eksik olmasıdır)
+        if bhopConnection then
+            bhopConnection:Disconnect()
+            bhopConnection = nil
+        end
+        
+        -- 2. Karakterin zıplama durumunu normale döndür
+        local character = localPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                humanoid.Jump = false
+            end
+        end
+    end
+end)
+
+
+-- 29 SPİN --
+
+local RunService = game:GetService("RunService")
+local player = game.Players.LocalPlayer
+local spinConnection = nil
+local isSpinning = false
+
+createToggle("29. Fling Spin", function(state)
+    isSpinning = state
+    
+    if isSpinning then
+        if spinConnection then spinConnection:Disconnect() end
+        
+        spinConnection = RunService.RenderStepped:Connect(function()
+            if not isSpinning then return end
+            
+            local character = player.Character
+            if character and character:FindFirstChild("HumanoidRootPart") then
+                local rootPart = character.HumanoidRootPart
+                
+                -- Fling etkisi için çok hızlı döndürme ve hafif pozisyon sarsıntısı
+                -- CFrame'i her karede rastgele açılarla güncellemek 'titreme' yaratır
+                -- Bu titreme diğer karakterlerin fizik motorunu bozar
+                local randomAngle = math.rad(math.random(1, 360))
+                rootPart.CFrame = rootPart.CFrame * CFrame.Angles(0, randomAngle, 0)
+                
+                -- Ekstra 'Fling' için Velocity (hız) manipülasyonu
+                rootPart.Velocity = Vector3.new(100, 0, 100) 
+            end
+        end)
+    else
+        if spinConnection then
+            spinConnection:Disconnect()
+            spinConnection = nil
+        end
+    end
+end)
