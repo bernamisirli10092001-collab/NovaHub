@@ -45,6 +45,9 @@
 	║    button; opening that menu in the main window closes it       ║
 	║  • Settings > Version history: every version's changes can     ║
 	║    be read inside the script (one tap per version)             ║
+	║  • Fixed: "AbsoluteVisible is not a valid member" errors when  ║
+	║    changing colors or size (visibility is now checked by       ║
+	║    walking up the parents)                                     ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  New in v7.3.7                                                 ║
 	║  • Hitbox expander (Target): bigger hitboxes, size and         ║
@@ -1448,6 +1451,22 @@ end)
 local function alive(obj)
 return obj ~= nil and obj:IsDescendantOf(game)
 end
+-- GuiObjects have no "AbsoluteVisible" property, so visibility is worked out by walking up the parents:
+-- every GuiObject must be Visible and the ScreenGui must be Enabled (a UIStroke counts as its parent).
+function App.isShown(obj)
+	local node = obj
+	while node do
+		if node:IsA("GuiObject") then
+			if not node.Visible then
+				return false
+			end
+		elseif node:IsA("LayerCollector") then
+			return node.Enabled
+		end
+		node = node.Parent
+	end
+	return true
+end
 local function New(class, props, parent)
 local inst = Instance.new(class)
 if props then
@@ -2053,7 +2072,7 @@ dot = {
 		for i = #G.refs, 1, -1 do
 			local ref = G.refs[i]
 			if alive(ref.obj) then
-				if changed[ref.key] and not (Theme.rainbowTick and not ref.obj.AbsoluteVisible) then
+				if changed[ref.key] and not (Theme.rainbowTick and not App.isShown(ref.obj)) then
 					ref.obj[ref.prop] = Theme[ref.key]
 				end
 			else
@@ -2686,7 +2705,7 @@ end
 for i = #themeBinds, 1, -1 do
 local bind = themeBinds[i]
 if alive(bind.obj) then
-if changed[bind.key] and not (rainbow and not bind.obj.AbsoluteVisible) then
+if changed[bind.key] and not (rainbow and not App.isShown(bind.obj)) then
 if animate then
 tween(bind.obj, 0.12, { [bind.prop] = Theme[bind.key] })
 else
@@ -2700,7 +2719,7 @@ end
 for i = #themeListeners, 1, -1 do
 local fn = themeListeners[i]
 local anchor = themeListenObj[fn]
-if rainbow and anchor and alive(anchor) and not anchor.AbsoluteVisible then
+if rainbow and anchor and alive(anchor) and not App.isShown(anchor) then
 continue
 end
 local ok, keep = pcall(fn, changed)
@@ -5811,14 +5830,14 @@ parts.count.TextColor3 = Theme.Accent
 end
 end
 for _, f in ipairs(Reg.list) do
-if f.kind == "toggle" and f.state and f.stroke and f.stroke.AbsoluteVisible then
+if f.kind == "toggle" and f.state and f.stroke and App.isShown(f.stroke) then
 f.stroke.Color = Theme.Accent
 if f.glow then
 f.glow.Color = Theme.Accent
 end
 f.iconBox.BackgroundColor3 = blendColor(Theme.Accent, Theme.Field, 0.78)
 f.title.TextColor3 = Theme.Accent
-elseif f.stroke and f.stroke.AbsoluteVisible then
+elseif f.stroke and App.isShown(f.stroke) then
 f.stroke.Color = Theme.Stroke
 end
 end
