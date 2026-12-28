@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.8.0                                              ║
+	║  NovaTunes v0.9.2                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.8.0  (favorites + playlists)                        ║
+	║  New in v0.9.2  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.8.0"
+local NT_VERSION = "v0.9.2"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -133,6 +133,14 @@ local DEFAULTS = {
 	accent = "red",
 	rainbow = false,
 	ui = 0,
+	blocked = {},
+	autoTranslate = false,
+	eqLow = 0,
+	eqMid = 0,
+	eqHigh = 0,
+	speed = 1,
+	muteGame = false,
+	video = false,
 	scale = 100,
 	animations = true,
 	volume = 0.7,
@@ -1023,6 +1031,8 @@ function Player.ensureSound()
 	end
 	local s = New("Sound", { Name = "NovaTunesSound", Volume = Player.volume, Looped = false }, SoundService)
 	Player.sound = s
+	s.PlaybackSpeed = clamp(Store.data.speed or 1, 0.5, 2)
+	Player.eq = New("EqualizerSoundEffect", { LowGain = Store.data.eqLow, MidGain = Store.data.eqMid, HighGain = Store.data.eqHigh }, s)
 	AppJan:add(s.Ended:Connect(function()
 		Player.playing = false
 		Player.onState:Fire()
@@ -1375,6 +1385,9 @@ local Chat = {
 messages = {}, -- { id, userId, name, rank, text, time, gif = {url, preview}, replyTo = {name,text}, system }
 byId = {},
 onRemove = Signal.new(),
+	reactions = {},
+	listens = {},
+	onReactions = Signal.new(),
 	status = "offline", -- offline | connecting | online
 	online = nil,
 	server = nil,
@@ -1386,6 +1399,9 @@ onRemove = Signal.new(),
 	onComposer = Signal.new(),
 }
 function Chat.add(msg)
+if msg.userId and Store.data.blocked[tostring(msg.userId)] and msg.userId ~= lp.UserId then
+return
+end
 -- history is sent again after every reconnect, so a known id is ignored
 if msg.id then
 if Chat.byId[msg.id] then
@@ -1801,6 +1817,97 @@ do
 		return nil
 	end
 
+	local reactQueue, reactTimer = {}, false
+	local function sendCommand(command, data)
+		local sock = net.socket
+		if not sock then
+			return false
+		end
+		return (pcall(function()
+			sock:Send(command .. " " .. HttpService:JSONEncode(data))
+		end))
+	end
+	function Chat.react(id, emoji)
+		if os.clock() - (net.lastReact or -100) < 0.5 then
+			return
+		end
+		net.lastReact = os.clock()
+		if not sendCommand("gc:react", { msgid = tostring(id), emoji = emoji }) then
+			App.notify(T("Chat is not connected.", "Sohbet bağlı değil."), "warn")
+		end
+	end
+	function Chat.listen(id)
+		sendCommand("gc:listen", { msgid = tostring(id) })
+	end
+
+	local SHARE_ERRORS = {
+		["share cooldown"] = T("Wait a few seconds before sharing again.", "Tekrar paylaşmadan önce birkaç saniye bekle."),
+		["banned"] = T("You are blocked from the chat.", "Sohbetten engellisin."),
+		["too fast"] = T("Too fast, try again in a second.", "Çok hızlı, bir saniye sonra dene."),
+		["not allowed"] = T("The server does not allow this.", "Sunucu buna izin vermiyor."),
+	}
+
+	function Chat.shareTrack(track)
+		if not track or track.path then
+			App.notify(T("Local files cannot be shared.", "Yerel dosyalar paylaşılamaz."), "warn")
+			return false
+		end
+		if os.clock() - (net.lastShare or -100) < 10 then
+			App.notify(SHARE_ERRORS["share cooldown"], "warn")
+			return false
+		end
+		local source = track.rbxId and "roblox" or track.source or "youtube"
+		local clean = {
+			source = source,
+			id = tostring(track.rbxId or track.id),
+			title = tostring(track.title or ""),
+			author = tostring(track.artist or ""),
+			url = tostring(track.url or (source == "youtube" and ("https://youtu.be/" .. tostring(track.id)) or "")),
+		}
+		if clean.title == "" or clean.id == "" then
+			return false
+		end
+		net.lastShare = os.clock()
+		App.notify(T("Sharing…", "Paylaşılıyor…"), "info")
+		task.spawn(function()
+			local res = Env.http({
+				Url = serverBase() .. "/sharegc",
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode({ Userid = lp.UserId, hwid = Net.hwid(), track = clean, replyTo = Chat.replyTo and tonumber(Chat.replyTo.id) or nil }),
+			})
+			local d = res and Net.decode(res.body)
+			if type(d) == "table" and d.success then
+				App.notify(T("Song shared in chat.", "Şarkı sohbette paylaşıldı."), "ok")
+			elseif type(d) == "table" and d.error then
+				net.lastShare = nil
+				App.notify(SHARE_ERRORS[tostring(d.error)] or (T("Could not share: ", "Paylaşılamadı: ") .. tostring(d.error)), "err")
+			else
+				net.lastShare = nil
+				App.notify(T("Could not share the song. Is the chat connected?", "Şarkı paylaşılamadı. Sohbet bağlı mı?"), "err")
+			end
+		end)
+		return true
+	end
+
+	function Chat.queueReactions(id)
+		reactQueue[#reactQueue + 1] = tostring(id)
+		if reactTimer then
+			return
+		end
+		reactTimer = true
+		task.delay(0.2, function()
+			reactTimer = false
+			local ids = {}
+			while #reactQueue > 0 and #ids < 30 do
+				ids[#ids + 1] = table.remove(reactQueue)
+			end
+			if #ids > 0 then
+				sendCommand("gc:reactions", ids)
+			end
+		end)
+	end
+
 	local function handleFrame(frame)
 		if type(frame) ~= "string" then
 			return
@@ -1810,8 +1917,24 @@ do
 			return
 		end
 		local head = frame:sub(1, 3)
-		if head == "dm\n" or frame:sub(1, 5) == "dmnew" or frame:sub(1, 9) == "gclistens" or frame:sub(1, 11) == "gcreactions" then
-			return -- private messages, listen counts and reactions are not part of NovaTunes
+		if frame:sub(1, 12) == "gcreactions\n" then
+			local d = Net.decode(frame:sub(13))
+			if type(d) == "table" and d.msgid then
+				Chat.reactions[tostring(d.msgid)] = d
+				Chat.onReactions:Fire(tostring(d.msgid))
+			end
+			return
+		end
+		if frame:sub(1, 10) == "gclistens\n" then
+			local d = Net.decode(frame:sub(11))
+			if type(d) == "table" and d.msgid then
+				Chat.listens[tostring(d.msgid)] = tonumber(d.listens) or 0
+				Chat.onReactions:Fire(tostring(d.msgid))
+			end
+			return
+		end
+		if head == "dm\n" or frame:sub(1, 5) == "dmnew" then
+			return -- private messages are not part of NovaTunes
 		end
 		if frame:sub(1, 6) == "banned" then
 			local who = frame:match("banned:%s*(%S+)")
@@ -1892,6 +2015,10 @@ do
 		local reply = Net.decode(field(frame, "reply") or "")
 		if reply then
 			msg.replyTo = { id = reply.id, name = reply.name or reply.uid, text = reply.text }
+		end
+		local shared = Net.decode(field(frame, "track") or "")
+		if type(shared) == "table" and shared.id and shared.title then
+			msg.track = shared
 		end
 		local gif = makeGif(text)
 		if gif then
@@ -2448,7 +2575,7 @@ do
 	end
 
 	-- returns the direct MP3 link, or nil and a message (yields)
-	local function convert(videoUrl, onProgress)
+	local function convert(videoUrl, onProgress, format)
 		local base = D.converter
 		local challenge = api(base .. "/api/pow/challenge", headers())
 		local difficulty = challenge and tonumber(challenge.difficulty)
@@ -2471,7 +2598,7 @@ do
 		end
 		local hdr = headers()
 		hdr["authorization"] = "Bearer " .. verified.token
-		local data = api(base .. "/api/v2/download?format=mp3&url=" .. Net.enc(videoUrl) .. "&apikey=" .. Net.enc(D.key), hdr)
+		local data = api(base .. "/api/v2/download?format=" .. Net.enc(format or "mp3") .. "&url=" .. Net.enc(videoUrl) .. "&apikey=" .. Net.enc(D.key), hdr)
 		local progressUrl = data and data.progress_url
 		if type(progressUrl) ~= "string" or progressUrl:sub(1, #base + 1) ~= base .. "/" then
 			return nil, T("The converter refused this song (check the download key).", "Dönüştürücü bu şarkıyı reddetti (indirme anahtarını kontrol et).")
@@ -2593,6 +2720,76 @@ do
 				table.insert(Downloads.items, it)
 			end
 		end
+	end
+
+	-- video: converted like the MP3, kept in NovaTunes/videos; the file type is read from its header
+	local videoDir = Config.folder .. "/videos"
+	local vjobs = {}
+	local function videoKind(data)
+		if type(data) ~= "string" or #data < 65536 then
+			return nil
+		end
+		if data:sub(1, 4) == "\26\69\223\163" then
+			return "webm"
+		end
+		if data:sub(5, 8) == "ftyp" then
+			return "mp4"
+		end
+		return nil
+	end
+	function Player.videoResolver(track) -- yields; returns a file path or nil, message
+		if not canSave() then
+			return nil, T("This executor cannot save files.", "Bu executor dosya kaydedemiyor.")
+		end
+		local id = tostring(track.id)
+		pcall(function()
+			if not isfolder(videoDir) then
+				ensureDirs()
+				makefolder(videoDir)
+			end
+		end)
+		for _, ext in ipairs({ "webm", "mp4" }) do
+			if exists(videoDir .. "/" .. id .. "." .. ext) then
+				return videoDir .. "/" .. id .. "." .. ext
+			end
+		end
+		if vjobs[id] then
+			while vjobs[id] and not vjobs[id].done and App.alive do
+				task.wait(0.3)
+			end
+			return vjobs[id] and vjobs[id].path, vjobs[id] and vjobs[id].err
+		end
+		local job = { done = false }
+		vjobs[id] = job
+		local ok, err = pcall(function()
+			local link, why = convert(track.url or ("https://youtu.be/" .. id), function(v)
+				Downloads.active["v" .. id] = { title = "🎬 " .. tostring(track.title or "?"), progress = v * 0.9 }
+				Downloads.onChange:Fire()
+			end, genv.NT_VIDEO_FORMAT or "360")
+			if not link then
+				job.err = why
+				return
+			end
+			local data = Env.get(link)
+			local kind = videoKind(data)
+			if not kind then
+				job.err = T("The converter did not return a video file.", "Dönüştürücü video dosyası vermedi.")
+				return
+			end
+			writefile(videoDir .. "/" .. id .. "." .. kind, data)
+			job.path = videoDir .. "/" .. id .. "." .. kind
+		end)
+		if not ok then
+			warn("[NovaTunes] video: " .. tostring(err))
+			job.err = T("The video download failed.", "Video indirilemedi.")
+		end
+		job.done = true
+		Downloads.active["v" .. id] = nil
+		Downloads.onChange:Fire()
+		task.delay(1, function()
+			vjobs[id] = nil
+		end)
+		return job.path, job.err
 	end
 
 	Player.resolver = function(track)
@@ -2741,6 +2938,238 @@ do
 	end)
 end
 
+-- ─── ENGINE: EXTRAS (audio effects, Roblox ids, other sources, local files) ───
+local Audio = { muted = false }
+do
+	local muted = {}
+	local function mute(o)
+		if not o:IsA("Sound") or o == Player.sound or muted[o] then
+			return
+		end
+		local d = { vol = o.Volume }
+		muted[o] = d
+		o.Volume = 0
+		d.conn = o:GetPropertyChangedSignal("Volume"):Connect(function()
+			if Audio.muted and o.Volume ~= 0 then
+				d.vol = o.Volume
+				o.Volume = 0
+			end
+		end)
+	end
+
+	function Audio.setMute(on)
+		if on == Audio.muted then
+			return
+		end
+		Audio.muted = on
+		if on then
+			for _, o in ipairs(game:GetDescendants()) do
+				pcall(mute, o)
+			end
+			Audio.added = game.DescendantAdded:Connect(function(o)
+				pcall(mute, o)
+			end)
+		else
+			if Audio.added then
+				Audio.added:Disconnect()
+				Audio.added = nil
+			end
+			for o, d in pairs(muted) do
+				if d.conn then
+					d.conn:Disconnect()
+				end
+				pcall(function()
+					o.Volume = d.vol
+				end)
+			end
+			muted = {}
+		end
+	end
+	AppJan:add({ Disconnect = function()
+		Audio.setMute(false)
+	end })
+
+	function Audio.setEq(low, mid, high)
+		Store.data.eqLow, Store.data.eqMid, Store.data.eqHigh = low, mid, high
+		Store.set("eqLow", low)
+		Store.set("eqMid", mid)
+		Store.set("eqHigh", high)
+		local eq = Player.eq
+		if eq and eq.Parent then
+			eq.LowGain, eq.MidGain, eq.HighGain = low, mid, high
+		end
+	end
+
+	function Audio.setSpeed(v)
+		v = math.floor(clamp(v, 0.5, 2) * 20 + 0.5) / 20
+		Store.set("speed", v)
+		if Player.sound then
+			Player.sound.PlaybackSpeed = v
+		end
+	end
+
+	if Store.data.muteGame then
+		Audio.setMute(true)
+	end
+end
+
+do
+	local localDir = Config.folder .. "/local"
+	local SOURCES = { soundcloud = "soundcloud.com", bandcamp = "bandcamp.com", tiktok = "tiktok.com" }
+
+	local function hash(str)
+		local h = 5381
+		for i = 1, #str do
+			h = (h * 33 + str:byte(i)) % 4294967296
+		end
+		return string.format("%08x", h)
+	end
+
+	local function sourceOf(url)
+		local host = url:lower():match("^https?://([^/%?#:]+)") or ""
+		for name, domain in pairs(SOURCES) do
+			if host == domain or host:sub(-#domain - 1) == "." .. domain then
+				return name
+			end
+		end
+		return nil
+	end
+
+	local function linkTrack(url, source) -- yields
+		local title, author, thumb
+		local endpoint = source == "soundcloud" and "https://soundcloud.com/oembed?format=json&url="
+			or source == "tiktok" and "https://www.tiktok.com/oembed?url="
+		if endpoint then
+			local ok, body = pcall(Env.get, endpoint .. Net.enc(url))
+			local d = ok and Net.decode(body)
+			if type(d) == "table" then
+				title, author, thumb = d.title, d.author_name, d.thumbnail_url
+			end
+		end
+		if not title or title == "" then
+			title = (url:match("([^/?#]+)/?$") or source):gsub("[-_]", " ")
+		end
+		return {
+			id = source:sub(1, 2) .. "_" .. hash(url),
+			source = source,
+			url = url,
+			title = tostring(title):sub(1, 90),
+			artist = tostring(author or source:sub(1, 1):upper() .. source:sub(2)),
+			duration = 0,
+			thumbUrl = thumb,
+		}
+	end
+
+	local function robloxTrack(id) -- yields
+		local title, artist = "Roblox " .. id, "Roblox"
+		pcall(function()
+			local info = game:GetService("MarketplaceService"):GetProductInfo(tonumber(id))
+			if info then
+				title, artist = info.Name or title, info.Creator and info.Creator.Name or artist
+			end
+		end)
+		return { id = "rbx_" .. id, source = "roblox", rbxId = id, title = title, artist = artist, duration = 0 }
+	end
+
+	local base = Search.provider
+	Search.provider = function(query)
+		local rbx = query:match("^rbxassetid://(%d+)$") or query:match("^(%d%d%d+)$")
+		local url = query:match("^https?://%S+$")
+		local source = url and sourceOf(url)
+		if not rbx and not source then
+			return base(query)
+		end
+		Search.errorText = nil
+		local track = rbx and robloxTrack(rbx) or linkTrack(url, source)
+		if not App.alive or Search.query ~= query then
+			return
+		end
+		Search.raw = { track }
+		Search.setResults({ track })
+	end
+
+	local baseResolve = Player.resolver
+	Player.resolver = function(track)
+		if track.rbxId then
+			return "rbxassetid://" .. track.rbxId
+		end
+		if track.path then
+			local ok, asset = pcall(Env.customAsset, track.path)
+			return ok and asset or nil
+		end
+		return baseResolve(track)
+	end
+
+	local baseDownload = Downloads.provider
+	Downloads.provider = function(track)
+		if track.rbxId or track.path then
+			App.notify(T("This song plays directly, nothing to download.", "Bu şarkı doğrudan çalıyor, indirmeye gerek yok."), "info")
+			return
+		end
+		return baseDownload(track)
+	end
+
+	function Audio.localTracks()
+		local out = {}
+		if not (Env.hasFs and Env.hasFolders and type(listfiles) == "function") then
+			return out
+		end
+		pcall(function()
+			if not isfolder(Config.folder) then
+				makefolder(Config.folder)
+			end
+			if not isfolder(localDir) then
+				makefolder(localDir)
+			end
+			for _, f in ipairs(listfiles(localDir)) do
+				local name = tostring(f):gsub("\\", "/"):match("([^/]+)$")
+				local base2, ext = (name or ""):match("^(.+)%.(%w+)$")
+				ext = ext and ext:lower()
+				if base2 and (ext == "mp3" or ext == "ogg") then
+					out[#out + 1] = {
+						id = "lc_" .. hash(name),
+						source = "local",
+						path = localDir .. "/" .. name,
+						title = base2,
+						artist = T("Local file", "Yerel dosya"),
+						duration = 0,
+					}
+				end
+			end
+		end)
+		return out
+	end
+	Audio.localDir = localDir
+
+	-- turns the track data of a chat message into a NovaTunes track (nil when it cannot be played here)
+	function Chat.sharedTrack(t)
+		if type(t) ~= "table" then
+			return nil
+		end
+		local source, id = tostring(t.source or "youtube"):lower(), tostring(t.id or "")
+		local title, artist = tostring(t.title or ""):sub(1, 90), tostring(t.author or ""):sub(1, 60)
+		local url = type(t.url) == "string" and t.url:match("^https://%S+$") and t.url or nil
+		if title == "" then
+			return nil
+		end
+		if source == "youtube" then
+			id = id:gsub("^youtube:", "")
+			if #id ~= 11 or not id:match("^[%w_%-]+$") then
+				return nil
+			end
+			return { id = id, source = "youtube", title = title, artist = artist, url = "https://youtu.be/" .. id, thumbUrl = "https://i.ytimg.com/vi/" .. id .. "/mqdefault.jpg", duration = 0 }
+		elseif source == "roblox" then
+			if not id:match("^%d+$") then
+				return nil
+			end
+			return { id = "rbx_" .. id, source = "roblox", rbxId = id, title = title, artist = artist, duration = 0 }
+		elseif SOURCES[source] and url and sourceOf(url) == source then
+			return { id = source:sub(1, 2) .. "_" .. hash(url), source = source, url = url, title = title, artist = artist, duration = 0 }
+		end
+		return nil
+	end
+end
+
 -- ─── PAGE HELPERS ───
 local HEADER_H = 44
 local MINI_H = IS_MOBILE and 52 or 58
@@ -2776,7 +3205,7 @@ do
 	local file = Config.folder .. "/collections.json"
 
 	local function copy(t)
-		return { id = t.id, title = t.title, artist = t.artist, duration = t.duration, url = t.url, thumbUrl = t.thumbUrl }
+		return { id = t.id, title = t.title, artist = t.artist, duration = t.duration, url = t.url, thumbUrl = t.thumbUrl, source = t.source, rbxId = t.rbxId, path = t.path }
 	end
 
 	local function tracksOf(list)
@@ -2784,7 +3213,14 @@ do
 		if type(list) == "table" then
 			for _, t in ipairs(list) do
 				if type(t) == "table" and type(t.id) == "string" and t.id:match("^[%w_%-]+$") then
-					out[#out + 1] = copy(t)
+					local c = copy(t)
+					if c.rbxId and not tostring(c.rbxId):match("^%d+$") then
+						c.rbxId = nil
+					end
+					if c.path and (type(c.path) ~= "string" or c.path:find("..", 1, true) or c.path:sub(1, #Config.folder + 7) ~= Config.folder .. "/local/") then
+						c.path = nil
+					end
+					out[#out + 1] = c
 				end
 			end
 		end
@@ -3013,20 +3449,21 @@ end
 	local plus = { "plus", function() Player.enqueue(track) end }
 	local fav = { "fav", function() Lists.toggleFav(track) end }
 	local add = { "list", function() Lists.pick(track) end }
+	local share = { "share", function() Chat.shareTrack(track) end }
 	local buttons
 	if mode == "search" then
-		buttons = { play(), plus, fav, add, { "dl", function() Downloads.start(track) end } }
+		buttons = { play(), plus, fav, add, share, { "dl", function() Downloads.start(track) end } }
 	elseif mode == "queue" then
 		buttons = {
 			{ "play", function() Player.playIndex(index) end },
 			{ "cross", function() Player.removeAt(index) end },
 		}
 	elseif mode == "fav" then
-		buttons = { play(), plus, fav, add }
+		buttons = { play(), plus, fav, add, share }
 	elseif mode == "plist" then
 		buttons = { play(), plus, fav, { "cross", function() Lists.removeFrom(Lists.open, track.id) end } }
 	else
-		buttons = { play(), plus, fav, add, { "cross", function() Downloads.remove(track.id) end } }
+		buttons = { play(), plus, fav, add, share, { "cross", function() Downloads.remove(track.id) end } }
 	end
 	local btnW = #buttons * 30
 	local holder = Make.frame({
@@ -3058,6 +3495,9 @@ end
 			btn.TextSize = 13
 		elseif kind == "list" then
 			btn.Text = "📃"
+			btn.TextSize = 13
+		elseif kind == "share" then
+			btn.Text = "📤"
 			btn.TextSize = 13
 		else
 			btn.Text = "📥"
@@ -3227,7 +3667,7 @@ App.pages.player = function(root)
 	}, actions)
 	Make.button({
 		LayoutOrder = 2,
-		Size = UDim2.fromOffset(110, 26),
+		Size = UDim2.fromOffset(84, 26),
 		Text = T("Add to list", "Listeye ekle"),
 		TextSize = 11,
 		radius = 13,
@@ -3237,12 +3677,115 @@ App.pages.player = function(root)
 			end
 		end,
 	}, actions)
+	Make.button({
+		LayoutOrder = 5,
+		Size = UDim2.fromOffset(34, 26),
+		Text = "📤",
+		radius = 13,
+		onClick = function()
+			if Player.track then
+				Chat.shareTrack(Player.track)
+			end
+		end,
+	}, actions)
 	local function renderFav()
 		favBtn.Text = Player.track and Lists.isFav(Player.track.id) and "❤️" or "🤍"
 	end
 	renderFav()
 	onSignal(Player.onTrack, renderFav)
 	onSignal(Lists.onChange, renderFav)
+
+	local vf = New("VideoFrame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Volume = 0, Looped = false, Visible = false, ZIndex = 3 }, cover)
+	Corner(vf, 5)
+	local videoBtn
+	local videoGen = 0
+	local function hideVideo()
+		videoGen += 1
+		pcall(function()
+			vf:Pause()
+		end)
+		vf.Visible = false
+		cover.Size = UDim2.new(1, -8, 0, 110)
+	end
+	local function showVideo()
+		local track = Player.track
+		if not track then
+			return
+		end
+		if track.rbxId or track.path or not Player.videoResolver then
+			App.notify(T("Video is only available for online songs.", "Video yalnızca çevrimiçi şarkılarda var."), "warn")
+			return
+		end
+		videoGen += 1
+		local gen = videoGen
+		App.notify(T("Preparing the video…", "Video hazırlanıyor…"), "info")
+		task.spawn(function()
+			local path, err = Player.videoResolver(track)
+			if gen ~= videoGen or Player.track ~= track or not App.alive then
+				return
+			end
+			local ok, asset = false, nil
+			if path then
+				ok, asset = pcall(Env.customAsset, path)
+			end
+			if not (ok and asset) then
+				App.notify(err or T("The video could not be opened.", "Video açılamadı."), "err")
+				return
+			end
+			cover.Size = UDim2.new(1, -8, 0, 168)
+			vf.Video = asset
+			vf.Visible = true
+			local s = Player.sound
+			vf.TimePosition = s and s.TimePosition or 0
+			if Player.playing then
+				vf:Play()
+			end
+			task.delay(12, function()
+				if gen == videoGen and vf.Visible and not vf.IsLoaded then
+					hideVideo()
+					App.notify(T("Roblox could not play this video file on your executor. Audio keeps playing.", "Roblox bu video dosyasını executor'ında oynatamadı. Ses çalmaya devam ediyor."), "err")
+				end
+			end)
+		end)
+	end
+	videoBtn = Make.button({
+		LayoutOrder = 3,
+		Size = UDim2.fromOffset(34, 26),
+		Text = "🎬",
+		radius = 13,
+		onClick = function()
+			if vf.Visible then
+				Store.set("video", false)
+				hideVideo()
+			else
+				Store.set("video", true)
+				showVideo()
+			end
+		end,
+	}, actions)
+	onSignal(Player.onTrack, function()
+		hideVideo()
+		if Store.data.video and Player.track then
+			showVideo()
+		end
+	end)
+	onSignal(Player.onState, function()
+		if vf.Visible then
+			pcall(function()
+				if Player.playing then
+					vf:Play()
+				else
+					vf:Pause()
+				end
+			end)
+		end
+	end)
+	onSignal(Player.onProgress, function()
+		local s = Player.sound
+		if vf.Visible and s and Player.playing and math.abs(vf.TimePosition - s.TimePosition) > 0.8 then
+			vf.TimePosition = s.TimePosition
+		end
+	end)
 
 	local seekWrap = Make.frame({ Size = UDim2.new(1, -8, 0, 32), LayoutOrder = 4 }, left)
 	local seek = Widgets.slider(seekWrap, {
@@ -3399,6 +3942,94 @@ App.pages.library = function(root)
 	onSignal(Lists.onChange, render)
 end
 
+-- ─── PAGE: AUDIO ───
+App.pages.audio = function(root)
+	pageHeader(root, T("Sound", "Ses"), T("Equalizer, speed and game sounds", "Ekolayzır, hız ve oyun sesleri"))
+	local sc = Make.scroll({ Size = UDim2.new(1, 0, 1, -44), Position = UDim2.fromOffset(0, 44) }, root)
+	List(sc, 6)
+	Pad(sc, 0, 0, 6, 10)
+	local sliders = {}
+	local function card(order, title)
+		local c = Make.frame({ Size = UDim2.new(1, 0, 0, 52), fill = "Card", radius = 6, LayoutOrder = order }, sc)
+		Make.label({ Text = title, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(10, 4), Size = UDim2.new(0.4, 0, 0, 16) }, c)
+		return c
+	end
+	local function eqSlider(order, title, key)
+		local c = card(order, title)
+		local val = Make.label({ Text = "", TextSize = 11, color = "Sub", Position = UDim2.new(0.5, 0, 0, 4), Size = UDim2.new(0.5, -10, 0, 16), TextXAlignment = Enum.TextXAlignment.Right }, c)
+		local sl
+		sl = Widgets.slider(c, {
+			min = -20, max = 10, value = Store.data[key], size = UDim2.new(1, -20, 0, 20), position = UDim2.fromOffset(10, 26),
+			onChange = function(v)
+				v = math.floor(v + 0.5)
+				val.Text = v .. " dB"
+				local g = { Store.data.eqLow, Store.data.eqMid, Store.data.eqHigh }
+				g[key == "eqLow" and 1 or key == "eqMid" and 2 or 3] = v
+				Audio.setEq(g[1], g[2], g[3])
+			end,
+		})
+		val.Text = Store.data[key] .. " dB"
+		sliders[key] = { sl = sl, val = val }
+	end
+	eqSlider(1, T("Bass", "Bas"), "eqLow")
+	eqSlider(2, T("Mid", "Orta"), "eqMid")
+	eqSlider(3, T("Treble", "Tiz"), "eqHigh")
+
+	local presets = Make.frame({ Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 }, sc)
+	List(presets, 5, Enum.FillDirection.Horizontal)
+	for i, p in ipairs({ { T("Flat", "Düz"), 0, 0, 0 }, { T("Bass boost", "Bas"), 8, 0, -2 }, { T("Vocal", "Vokal"), -4, 6, 2 }, { T("Treble", "Tiz"), -4, 0, 8 } }) do
+		Make.button({ LayoutOrder = i, Size = UDim2.new(0.25, -4, 1, 0), Text = p[1], TextSize = 11, radius = 5, fill = "Card", onClick = function()
+			Audio.setEq(p[2], p[3], p[4])
+			for key, v in pairs({ eqLow = p[2], eqMid = p[3], eqHigh = p[4] }) do
+				sliders[key].val.Text = v .. " dB"
+				if sliders[key].sl.set then
+					sliders[key].sl.set(v)
+				end
+			end
+		end }, presets)
+	end
+
+	local sp = card(5, T("Playback speed", "Çalma hızı"))
+	local spVal = Make.label({ Text = Store.data.speed .. "x", TextSize = 11, color = "Sub", Position = UDim2.new(0.5, 0, 0, 4), Size = UDim2.new(0.5, -10, 0, 16), TextXAlignment = Enum.TextXAlignment.Right }, sp)
+	Widgets.slider(sp, { min = 0.5, max = 2, value = Store.data.speed, size = UDim2.new(1, -20, 0, 20), position = UDim2.fromOffset(10, 26), onChange = function(v)
+		Audio.setSpeed(v)
+		spVal.Text = Store.data.speed .. "x"
+	end })
+
+	local m = Make.frame({ Size = UDim2.new(1, 0, 0, 42), fill = "Card", radius = 6, LayoutOrder = 6 }, sc)
+	Make.label({ Text = T("Mute game sounds", "Oyun seslerini sustur"), Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -70, 1, 0) }, m)
+	local right = Make.frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(40, 24) }, m)
+	Widgets.switch(right, Store.data.muteGame, function(v)
+		Store.set("muteGame", v)
+		Audio.setMute(v)
+	end)
+end
+
+-- ─── PAGE: LOCAL FILES ───
+App.pages["local"] = function(root)
+	pageHeader(root, T("Local files", "Yerel dosyalar"), Audio.localDir .. "  (.mp3 / .ogg)")
+	local list = Make.scroll({ Size = UDim2.new(1, 0, 1, -78), Position = UDim2.fromOffset(0, 78) }, root)
+	List(list, 6)
+	Pad(list, 0, 0, 6, 8)
+	local render
+	Make.button({ Text = T("Refresh", "Yenile"), Size = UDim2.fromOffset(90, 28), Position = UDim2.fromOffset(0, 44), TextSize = 11, radius = 5, onClick = function()
+		render()
+	end }, root)
+	render = function()
+		clear(list)
+		local tracks = Audio.localTracks()
+		if #tracks == 0 then
+			emptyState(list, "📁", T("No files yet", "Henüz dosya yok"), T("Put .mp3 files in the folder above, then press Refresh.", "Yukarıdaki klasöre .mp3 koy, sonra Yenile'ye bas."))
+			return
+		end
+		for i, t in ipairs(tracks) do
+			trackRow(list, t, "fav", i)
+		end
+	end
+	render()
+	onSignal(Lists.onChange, render)
+end
+
 -- ─── PAGE: PLAYLISTS ───
 App.pages.lists = function(root)
 	pageHeader(root, T("My Music", "Listelerim"), T("Favorites and your playlists", "Favorilerin ve çalma listelerin"))
@@ -3518,6 +4149,29 @@ end
 
 -- The server only sends the sender's Roblox user id reliably; name and picture are looked up from it
 local profiles = {}
+local translations = {}
+
+local function translate(text, callback) -- callback(text or nil)
+	if translations[text] then
+		return callback(translations[text])
+	end
+	task.spawn(function()
+		local target = Store.data.lang == "tr" and "tr" or "en"
+		local ok, body = pcall(Env.get, "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" .. target .. "&dt=t&q=" .. Net.enc(text))
+		local d = ok and Net.decode(body)
+		local out
+		if type(d) == "table" and type(d[1]) == "table" and d[3] ~= target then
+			local parts = {}
+			for _, seg in ipairs(d[1]) do
+				parts[#parts + 1] = tostring(seg[1] or "")
+			end
+			out = table.concat(parts)
+			translations[text] = out
+		end
+		callback(out)
+	end)
+end
+local EMOJIS = { "👍", "❤️", "😂", "🔥", "👎", "🤡", "💀" }
 
 local function lookupProfile(userId) -- yields
 	local p = profiles[userId]
@@ -3782,8 +4436,130 @@ end
 				LayoutOrder = 2,
 			}, col)
 		end
-		if msg.text and msg.text ~= "" then
+		if msg.userId and msg.userId ~= lp.UserId then
+			Make.ghost({
+				Size = UDim2.fromOffset(44, 14),
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -56, 0, 0),
+				Text = T("Block", "Engelle"),
+				TextSize = 10,
+				Font = Enum.Font.GothamMedium,
+				TextColor3 = Theme.Dim,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				onClick = function()
+					local list = Store.data.blocked
+					list[tostring(msg.userId)] = true
+					Store.set("blocked", list)
+					for _, m in ipairs(Chat.messages) do
+						if m.userId == msg.userId and m.id and rows[m.id] then
+							rows[m.id]:Destroy()
+						end
+					end
+					App.notify(T("User blocked. Settings > Chat unblocks everyone.", "Kullanıcı engellendi. Ayarlar > Sohbet'ten engelleri kaldırabilirsin."), "ok")
+				end,
+			}, head)
+		end
+		local shared = msg.track and Chat.sharedTrack(msg.track)
+		if shared then
+			local mid = msg.id and tostring(msg.id)
+			local card = Make.frame({ Size = UDim2.fromOffset(205, 78), fill = "Card", radius = 6, stroke = "Stroke", LayoutOrder = 3 }, col)
+			Make.label({ Text = T("SHARED SONG", "PAYLAŞILAN ŞARKI"), Font = Enum.Font.GothamBold, TextSize = 9, color = "Accent", Position = UDim2.fromOffset(9, 4), Size = UDim2.new(1, -18, 0, 12) }, card)
+			local cover = New("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(9, 20), BackgroundColor3 = Theme.Field, ScaleType = Enum.ScaleType.Crop }, card)
+			Corner(cover, 5)
+			if shared.thumbUrl then
+				Img.load(cover, shared.thumbUrl)
+			end
+			Make.label({ Text = shared.title, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(50, 19), Size = UDim2.new(1, -58, 0, 16) }, card)
+			Make.label({ Text = shared.artist, TextSize = 10, color = "Sub", Position = UDim2.fromOffset(50, 36), Size = UDim2.new(1, -58, 0, 14) }, card)
+			Make.button({ Size = UDim2.fromOffset(84, 20), Position = UDim2.fromOffset(9, 55), Text = "▶  " .. T("Listen", "Dinle"), TextSize = 11, fill = "Accent", radius = 5, onClick = function()
+				if mid then
+					Chat.listen(mid)
+				end
+				Player.playTrack(shared)
+			end }, card)
+			Make.button({ Size = UDim2.fromOffset(22, 20), Position = UDim2.fromOffset(98, 55), Text = "+", TextSize = 13, fill = "Field", radius = 5, onClick = function()
+				Player.enqueue(shared)
+			end }, card)
+			local count = Make.label({ Text = "", TextSize = 11, color = "Sub", Position = UDim2.fromOffset(126, 55), Size = UDim2.new(1, -132, 0, 20), TextXAlignment = Enum.TextXAlignment.Right }, card)
+			local function paintCount()
+				local n = mid and (Chat.listens[mid] or (Chat.reactions[mid] and tonumber(Chat.reactions[mid].listens))) or 0
+				count.Text = "🎧 " .. tostring(n or 0)
+			end
+			paintCount()
+			if mid then
+				onSignal(Chat.onReactions, function(changed)
+					if changed == mid and count.Parent then
+						paintCount()
+					end
+				end)
+			end
+		elseif msg.text and msg.text ~= "" then
 			Make.text({ Text = tostring(msg.text), TextSize = 12, LayoutOrder = 3 }, col)
+			local tl = Make.text({ Text = "", TextSize = 11, color = "Sub", LayoutOrder = 5, Visible = false }, col)
+			local function doTranslate()
+				translate(tostring(msg.text), function(out)
+					if tl.Parent and out then
+						tl.Text = "🌐 " .. out
+						tl.Visible = true
+					end
+				end)
+			end
+			Make.ghost({
+				Size = UDim2.fromOffset(40, 14),
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -104, 0, 0),
+				Text = T("Translate", "Çevir"),
+				TextSize = 10,
+				Font = Enum.Font.GothamMedium,
+				TextColor3 = Theme.Dim,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				onClick = doTranslate,
+			}, head)
+			if Store.data.autoTranslate then
+				doTranslate()
+			end
+		end
+		if msg.id and tostring(msg.id):match("^[1-9]%d*$") then
+			local mid = tostring(msg.id)
+			local react = Make.frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 }, col)
+			List(react, 4, Enum.FillDirection.Horizontal)
+			local picker = false
+			local function paint()
+				clear(react)
+				local byEmoji = {}
+				local state = Chat.reactions[mid]
+				for _, item in ipairs(state and state.items or {}) do
+					byEmoji[item.emoji] = item
+				end
+				for i, e in ipairs(EMOJIS) do
+					local item = byEmoji[e]
+					if item and (tonumber(item.count) or 0) > 0 then
+						Make.button({ LayoutOrder = i, Size = UDim2.fromOffset(44, 20), Text = e .. " " .. item.count, TextSize = 11, radius = 5, fill = item.mine and "Accent" or "Field", onClick = function()
+							Chat.react(mid, e)
+						end }, react)
+					end
+				end
+				Make.button({ LayoutOrder = 20, Size = UDim2.fromOffset(24, 20), Text = picker and "×" or "☺", TextSize = 11, radius = 5, fill = "Field", onClick = function()
+					picker = not picker
+					paint()
+				end }, react)
+				if picker then
+					for i, e in ipairs(EMOJIS) do
+						Make.button({ LayoutOrder = 30 + i, Size = UDim2.fromOffset(24, 20), Text = e, TextSize = 13, radius = 5, fill = "Card", onClick = function()
+							picker = false
+							Chat.react(mid, e)
+							paint()
+						end }, react)
+					end
+				end
+			end
+			paint()
+			onSignal(Chat.onReactions, function(changed)
+				if changed == mid and react.Parent then
+					paint()
+				end
+			end)
+			Chat.queueReactions(mid)
 		end
 if msg.gif and not Store.data.chatGifs then
 Make.text({ Text = "GIF  " .. tostring(msg.gif.url or ""), TextSize = 11, color = "Dim", LayoutOrder = 4 }, col)
@@ -4035,6 +4811,14 @@ App.pages.settings = function(root)
 	section(T("Chat", "Sohbet"))
 	toggle(T("Show message times", "Mesaj saatlerini göster"), nil, "chatTimestamps")
 	toggle(T("Show GIFs in chat", "Sohbette GIF'leri göster"), nil, "chatGifs")
+	toggle(T("Translate messages automatically", "Mesajları otomatik çevir"), T("Uses Google Translate; each message can also be translated by hand", "Google Çeviri kullanır; her mesajı elle de çevirebilirsin"), "autoTranslate")
+	do
+		local right = row(T("Blocked users", "Engellenen kullanıcılar"), nil, 90)
+		Make.button({ Size = UDim2.fromOffset(90, 26), Text = T("Unblock all", "Hepsini kaldır"), TextSize = 10, radius = 5, onClick = function()
+			Store.set("blocked", {})
+			App.notify(T("Everyone is unblocked.", "Tüm engeller kaldırıldı."), "ok")
+		end }, right)
+	end
 
 	section(T("Controls", "Kontroller"))
 	do
@@ -4130,6 +4914,8 @@ local function navItems()
 		{ "player", "🎧", T("Player", "Çalar") },
 		{ "library", "📥", T("Saved", "Kayıtlı") },
 		{ "lists", "❤️", T("Lists", "Listeler") },
+		{ "local", "📁", T("Local", "Yerel") },
+		{ "audio", "🎚", T("Sound", "Ses") },
 		{ "chat", "💬", T("Chat", "Sohbet") },
 		{ "settings", "🔧", T("Settings", "Ayarlar") },
 	}
