@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.9.2                                              ║
+	║  NovaTunes v0.9.3                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.9.2  (favorites + playlists)                        ║
+	║  New in v0.9.3  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.9.2"
+local NT_VERSION = "v0.9.3"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -3743,7 +3743,13 @@ App.pages.player = function(root)
 			task.delay(12, function()
 				if gen == videoGen and vf.Visible and not vf.IsLoaded then
 					hideVideo()
-					App.notify(T("Roblox could not play this video file on your executor. Audio keeps playing.", "Roblox bu video dosyasını executor'ında oynatamadı. Ses çalmaya devam ediyor."), "err")
+					local kind = tostring(path):match("%.(%w+)$") or "?"
+					local size = 0
+					pcall(function()
+						size = #readfile(path)
+					end)
+					App.notify(string.format(T("Roblox could not play this %s video (%d KB). Audio keeps playing.", "Roblox bu %s videosunu (%d KB) oynatamadı. Ses çalmaya devam ediyor."), kind, size // 1024), "err")
+					warn("[NovaTunes] video not playable: " .. tostring(path))
 				end
 			end)
 		end)
