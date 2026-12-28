@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.5.0                                              ║
+	║  NovaTunes v0.7.0                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.5.0  (favorites + playlists)                        ║
+	║  New in v0.7.0  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.5.0"
+local NT_VERSION = "v0.7.0"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -131,6 +131,7 @@ local Config = {
 local DEFAULTS = {
 	lang = "",
 	accent = "violet",
+	rainbow = true,
 	scale = 100,
 	animations = true,
 	volume = 0.7,
@@ -331,6 +332,19 @@ function Theme.prune()
 	for i = #themeBinds, 1, -1 do
 		if bindDead(themeBinds[i]) then
 			table.remove(themeBinds, i)
+		end
+	end
+end
+
+-- recolors everything bound to the accent (rainbow mode)
+function Theme.cycle(color)
+	Theme.Accent, Theme.Accent2 = color, color:Lerp(Color3.new(1, 1, 1), 0.35)
+	for i = #themeBinds, 1, -1 do
+		local b = themeBinds[i]
+		if bindDead(b) then
+			table.remove(themeBinds, i)
+		elseif b.key == "Accent" or b.key == "Accent2" then
+			b.obj[b.prop] = Theme[b.key]
 		end
 	end
 end
@@ -2626,7 +2640,8 @@ local MINI_H = IS_MOBILE and 52 or 58
 local RAIL_W = IS_MOBILE and 58 or 68
 
 local function pageHeader(root, title, sub)
-	Make.label({ Text = title, Font = Enum.Font.GothamBold, TextSize = 16, Size = UDim2.new(1, -170, 0, 20) }, root)
+	Neon.text(Make.label({ Text = title, Font = Enum.Font.GothamBlack, TextSize = 17, Size = UDim2.new(1, -170, 0, 20) }, root))
+	Neon.line(root, UDim2.fromOffset(46, 2), UDim2.fromOffset(0, 37))
 	Make.label({ Text = sub or "", TextSize = 11, color = "Sub", Size = UDim2.new(1, -170, 0, 14), Position = UDim2.fromOffset(0, 21) }, root)
 end
 
@@ -2852,17 +2867,90 @@ do
 	end
 end
 
+-- ─── NEON (NovaHub style: cycling accent, sliding light band, soft halo) ───
+local Neon = { list = setmetatable({}, { __mode = "k" }) }
+do
+	local function band(floor)
+		return NumberSequence.new({
+			NumberSequenceKeypoint.new(0, floor),
+			NumberSequenceKeypoint.new(0.3, floor),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.7, floor),
+			NumberSequenceKeypoint.new(1, floor),
+		})
+	end
+
+	function Neon.fill(obj)
+		Theme.bind(obj, "BackgroundColor3", "Accent")
+		Neon.list[New("UIGradient", { Transparency = band(0.45) }, obj)] = true
+		return obj
+	end
+
+	function Neon.text(label)
+		return Theme.bind(label, "TextColor3", "Accent")
+	end
+
+	function Neon.line(parent, size, position)
+		local f = New("Frame", { BorderSizePixel = 0, Size = size, Position = position or UDim2.new() }, parent)
+		return Neon.fill(f)
+	end
+
+	local function edge(obj, thickness, transparency)
+		local stroke = New("UIStroke", { Thickness = thickness, Transparency = transparency, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
+		Theme.bind(stroke, "Color", "Accent")
+		return stroke
+	end
+
+	-- halo: a wider, faint edge just inside (only for frames without a list layout)
+	function Neon.border(obj, thickness, halo)
+		local old = obj:FindFirstChildOfClass("UIStroke")
+		if old then
+			old:Destroy()
+		end
+		Neon.list[New("UIGradient", { Transparency = band(0.35) }, edge(obj, thickness or 2, 0))] = true
+		if halo then
+			local inner = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 1, -6), Position = UDim2.fromOffset(3, 3) }, obj)
+			local corner = obj:FindFirstChildOfClass("UICorner")
+			if corner then
+				New("UICorner", { CornerRadius = corner.CornerRadius }, inner)
+			end
+			edge(inner, 3, 0.82)
+		end
+		return obj
+	end
+
+	local last = 0
+	local connection
+	connection = game:GetService("RunService").Heartbeat:Connect(function()
+		if not App.alive then
+			connection:Disconnect()
+			return
+		end
+		local now = os.clock()
+		if not App.visible or now - last < 0.07 then
+			return
+		end
+		last = now
+		local offset = Vector2.new((now * 0.45) % 1.6 - 0.8, 0)
+		for g in pairs(Neon.list) do
+			g.Offset = offset
+		end
+		if Store.data.rainbow ~= false then
+			Theme.cycle(Color3.fromHSV((now * 0.06) % 1, 0.7, 1))
+		end
+	end)
+end
+
 -- A song row. mode: "search" | "queue" | "library" | "fav" | "plist"
 local function trackRow(parent, track, mode, order, index)
 	local isCurrent = Player.track ~= nil and Player.track.id == track.id
 	local row = Make.frame({
-		Size = UDim2.new(1, 0, 0, 52),
+		Size = UDim2.new(1, -4, 0, 60),
 		fill = "Card",
-		radius = 8,
-		stroke = isCurrent and "Accent" or "Stroke",
+		radius = 14,
 		LayoutOrder = order or 0,
 	}, parent)
-	local thumb = Make.frame({ Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(8, 7), fill = "Field", radius = 6, ClipsDescendants = true }, row)
+	local thumb = Make.frame({ Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(7, 7), fill = "Field", radius = 12, ClipsDescendants = true }, row)
 	Make.label({ Text = "🎵", TextSize = 16, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, thumb)
 local thumbImg = New("ImageLabel", {
 Name = "Thumb",
@@ -2875,6 +2963,17 @@ if track.thumbUrl then
 Img.load(thumbImg, track.thumbUrl)
 end
 
+	if isCurrent then
+		Neon.border(row, 2)
+	end
+	local tap = Make.ghost({ Size = UDim2.fromScale(1, 1), ZIndex = 3, onClick = function()
+		if mode == "queue" then
+			Player.playIndex(index)
+		else
+			Player.playTrack(track)
+		end
+	end }, thumb)
+	tap.Text = ""
 	local function play()
 		return { "play", function() Player.playTrack(track) end }
 	end
@@ -2912,6 +3011,9 @@ end
 			radius = 13,
 			onClick = b[2],
 		}, holder)
+		if kind ~= "play" then
+			btn.BackgroundTransparency = 1
+		end
 		if kind == "play" then
 			Icons.play(btn, 11, "White")
 		elseif kind == "plus" then
@@ -2929,12 +3031,12 @@ end
 			btn.TextSize = 13
 		end
 	end
-	local textW = -(54 + btnW + 14)
+	local textW = -(62 + btnW + 14)
 	Make.label({
 		Text = tostring(track.title or "?"),
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		Position = UDim2.fromOffset(54, 9),
+		Position = UDim2.fromOffset(62, 13),
 		Size = UDim2.new(1, textW, 0, 16),
 	}, row)
 	local sub = tostring(track.artist or "")
@@ -2945,7 +3047,7 @@ end
 		Text = sub,
 		TextSize = 11,
 		color = "Sub",
-		Position = UDim2.fromOffset(54, 27),
+		Position = UDim2.fromOffset(62, 32),
 		Size = UDim2.new(1, textW, 0, 14),
 	}, row)
 	return row
@@ -3069,9 +3171,11 @@ App.pages.player = function(root)
 	local left = Make.scroll({ Size = UDim2.new(0, 236, 1, -44), Position = UDim2.fromOffset(0, 44), ScrollBarThickness = 0 }, root)
 	List(left, 8, Enum.FillDirection.Vertical, Enum.HorizontalAlignment.Center)
 
-	local cover = Make.frame({ Size = UDim2.fromOffset(150, 150), fill = "Card", radius = 14, stroke = "Stroke", ClipsDescendants = true, LayoutOrder = 1 }, left)
+	local cover = Make.frame({ Size = UDim2.fromOffset(150, 150), fill = "Card", radius = 24, ClipsDescendants = true, LayoutOrder = 1 }, left)
+	Neon.border(cover, 3, true)
 	Make.label({ Text = "🎵", TextSize = 52, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, cover)
 	local coverImg = New("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop }, cover)
+	Corner(coverImg, 24)
 	local title = Make.label({ Font = Enum.Font.GothamBold, TextSize = 14, Size = UDim2.new(1, -8, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 2 }, left)
 	local artist = Make.label({ TextSize = 11, color = "Sub", Size = UDim2.new(1, -8, 0, 14), TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 3 }, left)
 
@@ -3143,6 +3247,7 @@ App.pages.player = function(root)
 		radius = 22,
 		onClick = Player.togglePlay,
 	}, transport)
+	Neon.border(playBtn, 2)
 	local playIcon = Icons.play(playBtn, 18, "White")
 	local pauseIcon = Icons.pause(playBtn, 18, "White")
 	local nextBtn = tbtn(0.7, 30)
@@ -3379,6 +3484,7 @@ local function nameColor(msg)
 end
 
 App.pages.chat = function(root)
+	local gifPanel
 	pageHeader(root, T("Global Chat", "Global Sohbet"), T("Talk with everyone using NovaTunes", "NovaTunes kullanan herkesle konuş"))
 	local pill = Make.frame({
 		AnchorPoint = Vector2.new(1, 0),
@@ -3436,7 +3542,20 @@ App.pages.chat = function(root)
 		radius = 8,
 		stroke = "Accent",
 		onClick = function()
-			App.openPage("gif")
+			if gifPanel then
+				gifPanel.Visible = not gifPanel.Visible
+				return
+			end
+			gifPanel = Make.frame({ Size = UDim2.new(1, 0, 1, -44), fill = "Panel", radius = 14, ZIndex = 5 }, root)
+			Neon.border(gifPanel, 2)
+			local inner = Make.frame({ Size = UDim2.new(1, -16, 1, -12), Position = UDim2.fromOffset(8, 6) }, gifPanel)
+			App.gifPicker(inner)
+			Make.button({ Text = "X", ZIndex = 6, Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -26, 0, 0), radius = 13, onClick = function()
+				gifPanel.Visible = false
+			end }, inner)
+			App.closeGifPicker = function()
+				gifPanel.Visible = false
+			end
 		end,
 	}, composer)
 	local function send()
@@ -3616,7 +3735,7 @@ end)
 end
 
 -- ─── PAGE: GIF ───
-App.pages.gif = function(root)
+App.gifPicker = function(root)
 	pageHeader(root, "GIF", T("Pick one and it is attached to your next chat message", "Birini seç, sonraki sohbet mesajına eklensin"))
 	local bar = Make.frame({ Size = UDim2.new(1, 0, 0, 34), Position = UDim2.fromOffset(0, 44) }, root)
 	local input = Make.input({
@@ -3673,7 +3792,7 @@ App.pages.gif = function(root)
 		cell.Activated:Connect(function()
 			Chat.setGif(item)
 			App.notify(T("GIF attached. Write a message and send.", "GIF eklendi. Mesaj yazıp gönder."), "ok")
-			App.openPage("chat")
+			App.closeGifPicker()
 		end)
 		if Gif.loader then
 			task.spawn(Gif.loader, img, item)
@@ -3765,9 +3884,18 @@ App.pages.settings = function(root)
 
 	section(T("Appearance", "Görünüm"))
 	do
-		local right = row(T("Accent color", "Vurgu rengi"), nil, 160)
-		local box = Make.frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(160, 26) }, right)
+		local right = row(T("Accent color", "Vurgu rengi"), nil, 192)
+		local box = Make.frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(192, 26) }, right)
 		List(box, 8, Enum.FillDirection.Horizontal)
+		Make.button({
+			LayoutOrder = 0,
+			Size = UDim2.fromOffset(24, 24),
+			Text = "🌈",
+			radius = 12,
+			onClick = function()
+				Store.set("rainbow", true)
+			end,
+		}, box)
 		for i, id in ipairs(ACCENT_ORDER) do
 			local sw = Make.button({
 				LayoutOrder = i,
@@ -3776,6 +3904,7 @@ App.pages.settings = function(root)
 				radius = 12,
 				onClick = function()
 					Store.set("accent", id)
+					Store.set("rainbow", false)
 					Theme.setAccent(id)
 					task.defer(App.rebuild)
 				end,
@@ -3918,7 +4047,6 @@ local function navItems()
 		{ "library", "📥", T("Saved", "Kayıtlı") },
 		{ "lists", "❤️", T("Lists", "Listeler") },
 		{ "chat", "💬", T("Chat", "Sohbet") },
-		{ "gif", "🎬", "GIF" },
 		{ "settings", "🔧", T("Settings", "Ayarlar") },
 	}
 end
@@ -4021,10 +4149,11 @@ function App.setVisible(v)
 end
 
 local function buildHeader(win)
-	local header = Make.frame({ Name = "Header", Size = UDim2.new(1, 0, 0, HEADER_H), fill = "Panel" }, win)
+	local header = Make.frame({ Name = "Header", Size = UDim2.new(1, -12, 0, HEADER_H - 4), Position = UDim2.fromOffset(6, 5), fill = "Panel", radius = 12, ClipsDescendants = true }, win)
+	Neon.border(header, 1.5)
 	local logo = Make.frame({ Size = UDim2.fromOffset(24, 24), Position = UDim2.new(0, 12, 0.5, -12), fill = "Accent", radius = 12 }, header)
 	Make.label({ Text = "🎵", TextSize = 13, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, logo)
-	Make.label({ Text = "NovaTunes", Font = Enum.Font.GothamBold, TextSize = 14, Position = UDim2.fromOffset(44, 0), Size = UDim2.fromOffset(90, HEADER_H) }, header)
+	Neon.text(Make.label({ Text = "NovaTunes", Font = Enum.Font.GothamBold, TextSize = 14, Position = UDim2.fromOffset(44, 0), Size = UDim2.fromOffset(90, HEADER_H) }, header))
 	Make.label({ Text = NT_VERSION, TextSize = 10, color = "Dim", Position = UDim2.fromOffset(122, 0), Size = UDim2.fromOffset(50, HEADER_H) }, header)
 
 	local function hbtn(x, build)
@@ -4070,37 +4199,41 @@ end
 local function buildRail(win)
 	local rail = Make.scroll({
 		Name = "Rail",
-		Position = UDim2.fromOffset(0, HEADER_H),
-		Size = UDim2.new(0, RAIL_W, 1, -(HEADER_H + MINI_H)),
+		Position = UDim2.fromOffset(6, HEADER_H + 5),
+		Size = UDim2.new(0, RAIL_W - 6, 1, -(HEADER_H + MINI_H + 10)),
 		ScrollBarThickness = 0,
-		fill = "Panel",
+		fill = "Field",
+		radius = 12,
+		stroke = "Stroke",
 	}, win)
-	List(rail, 2)
-	Pad(rail, 0, 6, 0, 6)
+	List(rail, 5)
+	Pad(rail, 4, 6, 4, 6)
 	local itemH = IS_MOBILE and 44 or 52
 	for i, item in ipairs(navItems()) do
 		local btn = Make.button({
 			LayoutOrder = i,
 			Size = UDim2.new(1, 0, 0, itemH),
 			fill = "Panel",
-			radius = 0,
+			radius = 10,
+			stroke = "Stroke",
 			onClick = function()
 				App.openPage(item[1])
 			end,
 		}, rail)
 		local bar = Make.frame({ Size = UDim2.fromOffset(3, 26), Position = UDim2.new(0, 0, 0.5, -13), fill = "Accent", radius = 2, Visible = false }, btn)
+		bar.BackgroundColor3 = Color3.new(1, 1, 1)
+		Neon.fill(bar)
 		Make.label({ Text = item[2], TextSize = IS_MOBILE and 16 or 18, Position = UDim2.fromOffset(0, itemH / 2 - (IS_MOBILE and 16 or 19)), Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Center }, btn)
 		local name = Make.label({ Text = item[3], TextSize = 9, color = "Sub", Position = UDim2.new(0, 2, 1, -15), Size = UDim2.new(1, -4, 0, 12), TextXAlignment = Enum.TextXAlignment.Center }, btn)
 		UI.railBtns[item[1]] = { btn = btn, bar = bar, name = name }
 	end
-	Make.frame({ Size = UDim2.new(0, 1, 1, -(HEADER_H + MINI_H)), Position = UDim2.fromOffset(RAIL_W, HEADER_H), fill = "Stroke" }, win)
 end
 
 local function buildMini(win)
-	local mini = Make.frame({ Name = "Mini", Position = UDim2.new(0, 0, 1, -MINI_H), Size = UDim2.new(1, 0, 0, MINI_H), fill = "Panel" }, win)
-	Make.frame({ Size = UDim2.new(1, 0, 0, 1), fill = "Stroke" }, mini)
+	local mini = Make.frame({ Name = "Mini", Position = UDim2.new(0, 6, 1, -MINI_H), Size = UDim2.new(1, -12, 0, MINI_H - 6), fill = "Panel", radius = 12, ClipsDescendants = true }, win)
+	Neon.border(mini, 1.5)
 	local progressBg = Make.frame({ Size = UDim2.new(1, 0, 0, 2), Position = UDim2.fromOffset(0, 1), fill = "Field" }, mini)
-	local progress = Make.frame({ Size = UDim2.fromScale(0, 1), fill = "Accent" }, progressBg)
+	local progress = Neon.line(progressBg, UDim2.fromScale(0, 1))
 
 	local info = Make.ghost({ Size = UDim2.new(0.34, 0, 1, 0), Position = UDim2.fromOffset(0, 3) }, mini)
 	info.Activated:Connect(function()
@@ -4126,6 +4259,7 @@ local function buildMini(win)
 		radius = 18,
 		onClick = Player.togglePlay,
 	}, center)
+	Neon.border(play, 2)
 	local playIcon = Icons.play(play, 15, "White")
 	local pauseIcon = Icons.pause(play, 15, "White")
 	local nxt = Make.ghost({ Size = UDim2.fromOffset(30, 30), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.88, 0, 0.5, 0) }, center)
@@ -4251,6 +4385,7 @@ local function buildUI()
 		Visible = App.visible,
 	}, Gui)
 	UI.win = win
+	Neon.border(win, 2.5, true)
 	UI.scale = New("UIScale", { Scale = sc }, win)
 	UI.frames, UI.railBtns, UI.current = {}, {}, nil
 	local x2, y2 = clampWinPos(px, py)
@@ -4258,9 +4393,12 @@ local function buildUI()
 
 	UI.content = Make.frame({
 		Name = "Content",
-		Position = UDim2.fromOffset(RAIL_W + 1, HEADER_H),
-		Size = UDim2.new(1, -(RAIL_W + 1), 1, -(HEADER_H + MINI_H)),
+		Position = UDim2.fromOffset(RAIL_W + 6, HEADER_H + 5),
+		Size = UDim2.new(1, -(RAIL_W + 12), 1, -(HEADER_H + MINI_H + 10)),
 		ClipsDescendants = true,
+		fill = "Panel",
+		radius = 12,
+		stroke = "Stroke",
 	}, win)
 	buildHeader(win)
 	buildRail(win)
