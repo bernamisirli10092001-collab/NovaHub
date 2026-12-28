@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.7.1                                              ║
+	║  NovaTunes v0.8.0                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.7.1  (favorites + playlists)                        ║
+	║  New in v0.8.0  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.7.1"
+local NT_VERSION = "v0.8.0"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -130,8 +130,9 @@ local Config = {
 -- ─── STORE (saved settings) ───
 local DEFAULTS = {
 	lang = "",
-	accent = "violet",
-	rainbow = true,
+	accent = "red",
+	rainbow = false,
+	ui = 0,
 	scale = 100,
 	animations = true,
 	volume = 0.7,
@@ -292,20 +293,21 @@ local UIJ = Jan.new() -- cleaned every time the window is rebuilt
 
 -- ─── THEME ───
 local ACCENTS = {
+	red = { Color3.fromRGB(185, 34, 34), Color3.fromRGB(250, 92, 92) },
 	violet = { Color3.fromRGB(150, 112, 255), Color3.fromRGB(206, 184, 255) },
 	pink = { Color3.fromRGB(255, 94, 168), Color3.fromRGB(255, 190, 220) },
 	cyan = { Color3.fromRGB(56, 200, 235), Color3.fromRGB(170, 236, 255) },
 	green = { Color3.fromRGB(70, 214, 130), Color3.fromRGB(180, 245, 205) },
 	orange = { Color3.fromRGB(255, 150, 64), Color3.fromRGB(255, 212, 170) },
 }
-local ACCENT_ORDER = { "violet", "pink", "cyan", "green", "orange" }
+local ACCENT_ORDER = { "red", "violet", "pink", "cyan", "green", "orange" }
 
 local Theme = {
-	Bg = Color3.fromRGB(10, 11, 19),
-	Panel = Color3.fromRGB(16, 18, 30),
-	Card = Color3.fromRGB(25, 28, 46),
-	Field = Color3.fromRGB(14, 16, 26),
-	Stroke = Color3.fromRGB(50, 56, 90),
+	Bg = Color3.fromRGB(20, 20, 20),
+	Panel = Color3.fromRGB(30, 30, 32),
+	Card = Color3.fromRGB(44, 44, 48),
+	Field = Color3.fromRGB(20, 20, 20),
+	Stroke = Color3.fromRGB(50, 50, 50),
 	Text = Color3.fromRGB(238, 242, 255),
 	Sub = Color3.fromRGB(150, 158, 190),
 	Dim = Color3.fromRGB(100, 108, 142),
@@ -360,6 +362,12 @@ function Theme.setAccent(id)
 			b.obj[b.prop] = Theme[b.key]
 		end
 	end
+end
+-- settings saved by the older look are moved to the loader look once
+if Store.data.ui ~= 2 then
+	Store.data.accent, Store.data.rainbow, Store.data.winW, Store.data.winH = "red", false, 0, 0
+	Store.data.winX, Store.data.winY = -1, -1
+	Store.set("ui", 2)
 end
 Theme.setAccent(Store.data.accent)
 
@@ -428,6 +436,10 @@ local function build(class, defaults, props, parent)
 	end
 	if props.fill then
 		p.BackgroundTransparency = props.BackgroundTransparency or 0
+	end
+	if p.Font and tostring(p.Font.Name):find("Gotham") then
+		p.Font = Enum.Font.SourceSansBold
+		p.TextSize = (p.TextSize or 12) + 2
 	end
 	local inst = New(class, p, parent)
 	if props.fill then
@@ -1856,10 +1868,23 @@ do
 		local at = frame:find("message:", 1, true)
 		local header = at and frame:sub(1, at - 1) or frame
 		local userId, name, text = field(header, "UserId"), field(header, "id"), messageText(frame)
+		-- same loose matching as the YMP loader, for frames laid out differently
+		userId = header:match("UserId:%s*(%d+)") or frame:match("UserId:%s*(%d+)") or userId
+		name = name or frame:match("%f[%a]id:%s*(%S+)")
 		if not (userId and name and text) or text == "" then
+			net.unknown = (net.unknown or 0) + 1
+			if net.unknown <= 3 then
+				local sample = frame:sub(1, 160):gsub("\n", " | ")
+				warn("[NovaTunes] chat: unreadable frame: " .. sample)
+				sys(T("Unreadable server message: ", "Okunamayan sunucu mesajı: ") .. sample)
+			end
 			return
 		end
-		local msg = { userId = tonumber(userId), name = name, text = text }
+		local msg = { userId = tonumber(tostring(userId):match("%d+")), name = name, text = text }
+		if not net.sampled then
+			net.sampled = true
+			warn("[NovaTunes] chat sample: " .. frame:sub(1, 200):gsub("\n", " | "))
+		end
 		local id = field(frame, "msgid")
 		if id and id ~= "0" then
 			msg.id = id
@@ -1944,6 +1969,13 @@ do
 		end
 		pcall(function()
 			sock:Send("gc:history")
+		end)
+		local opened = net.lastFrame
+		task.delay(10, function()
+			if net.socket == sock and net.lastFrame == opened then
+				sys(T("Connected, but nothing is arriving from ", "Bağlandı ama şu sunucudan hiçbir şey gelmiyor: ") .. hostOf(base)
+					.. (onMessage and "" or T(" (executor has no message event)", " (executor'da mesaj olayı yok)")))
+			end
 		end)
 		task.delay(30, function()
 			if net.socket == sock then
@@ -2701,22 +2733,23 @@ do
 		local offset = Vector2.new((now * 0.45) % 1.6 - 0.8, 0)
 		for g in pairs(Neon.list) do
 			g.Offset = offset
+			g.Enabled = Store.data.rainbow == true
 		end
-		if Store.data.rainbow ~= false then
+		if Store.data.rainbow == true then
 			Theme.cycle(Color3.fromHSV((now * 0.06) % 1, 0.7, 1))
 		end
 	end)
 end
 
 -- ─── PAGE HELPERS ───
-local HEADER_H = IS_MOBILE and 38 or 44
+local HEADER_H = 44
 local MINI_H = IS_MOBILE and 52 or 58
-local RAIL_W = IS_MOBILE and 58 or 68
+local RAIL_W, SIDE_W = 160, 160
 
 local function pageHeader(root, title, sub)
-	Neon.text(Make.label({ Text = title, Font = Enum.Font.GothamBlack, TextSize = 17, Size = UDim2.new(1, -170, 0, 20) }, root))
+	Neon.text(Make.label({ Text = title, Font = Enum.Font.GothamBlack, TextSize = 17, Size = UDim2.new(1, -60, 0, 20) }, root))
 	Neon.line(root, UDim2.fromOffset(46, 2), UDim2.fromOffset(0, 37))
-	Make.label({ Text = sub or "", TextSize = 11, color = "Sub", Size = UDim2.new(1, -170, 0, 14), Position = UDim2.fromOffset(0, 21) }, root)
+	Make.label({ Text = sub or "", TextSize = 11, color = "Sub", Size = UDim2.new(1, -60, 0, 14), Position = UDim2.fromOffset(0, 21) }, root)
 end
 
 local function emptyState(parent, emoji, title, sub)
@@ -2945,12 +2978,12 @@ end
 local function trackRow(parent, track, mode, order, index)
 	local isCurrent = Player.track ~= nil and Player.track.id == track.id
 	local row = Make.frame({
-		Size = UDim2.new(1, -4, 0, 60),
+		Size = UDim2.new(1, -4, 0, 68),
 		fill = "Card",
 		radius = 14,
 		LayoutOrder = order or 0,
 	}, parent)
-	local thumb = Make.frame({ Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(7, 7), fill = "Field", radius = 12, ClipsDescendants = true }, row)
+	local thumb = Make.frame({ Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(5, 5), fill = "Field", radius = 5, ClipsDescendants = true }, row)
 	Make.label({ Text = "🎵", TextSize = 16, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, thumb)
 local thumbImg = New("ImageLabel", {
 Name = "Thumb",
@@ -2997,9 +3030,9 @@ end
 	end
 	local btnW = #buttons * 30
 	local holder = Make.frame({
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -8, 0.5, 0),
-		Size = UDim2.fromOffset(btnW, 26),
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -4, 1, -3),
+		Size = UDim2.fromOffset(btnW, 24),
 	}, row)
 	List(holder, 4, Enum.FillDirection.Horizontal)
 	for i, b in ipairs(buttons) do
@@ -3031,12 +3064,12 @@ end
 			btn.TextSize = 13
 		end
 	end
-	local textW = -(62 + btnW + 14)
+	local textW = -56
 	Make.label({
 		Text = tostring(track.title or "?"),
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		Position = UDim2.fromOffset(62, 13),
+		Position = UDim2.fromOffset(52, 6),
 		Size = UDim2.new(1, textW, 0, 16),
 	}, row)
 	local sub = tostring(track.artist or "")
@@ -3047,7 +3080,7 @@ end
 		Text = sub,
 		TextSize = 11,
 		color = "Sub",
-		Position = UDim2.fromOffset(62, 32),
+		Position = UDim2.fromOffset(52, 23),
 		Size = UDim2.new(1, textW, 0, 14),
 	}, row)
 	return row
@@ -3168,14 +3201,14 @@ end
 -- ─── PAGE: PLAYER ───
 App.pages.player = function(root)
 	pageHeader(root, T("Now Playing", "Şu An Çalıyor"), T("Controls and your queue", "Kontroller ve çalma sırası"))
-	local left = Make.scroll({ Size = UDim2.new(0, 236, 1, -44), Position = UDim2.fromOffset(0, 44), ScrollBarThickness = 0 }, root)
+	local left = Make.scroll({ Size = UDim2.new(1, 0, 1, -44), Position = UDim2.fromOffset(0, 44), ScrollBarThickness = 0 }, root)
 	List(left, 8, Enum.FillDirection.Vertical, Enum.HorizontalAlignment.Center)
 
-	local cover = Make.frame({ Size = UDim2.fromOffset(150, 150), fill = "Card", radius = 24, ClipsDescendants = true, LayoutOrder = 1 }, left)
-	Neon.border(cover, 3, true)
+	local cover = Make.frame({ Size = UDim2.new(1, -8, 0, 110), fill = "Card", radius = 5, ClipsDescendants = true, LayoutOrder = 1 }, left)
+	Neon.border(cover, 2)
 	Make.label({ Text = "🎵", TextSize = 52, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, cover)
 	local coverImg = New("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop }, cover)
-	Corner(coverImg, 24)
+	Corner(coverImg, 5)
 	local title = Make.label({ Font = Enum.Font.GothamBold, TextSize = 14, Size = UDim2.new(1, -8, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 2 }, left)
 	local artist = Make.label({ TextSize = 11, color = "Sub", Size = UDim2.new(1, -8, 0, 14), TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 3 }, left)
 
@@ -3273,7 +3306,7 @@ App.pages.player = function(root)
 	})
 
 	-- queue
-	local right = Make.frame({ Size = UDim2.new(1, -250, 1, -44), Position = UDim2.new(0, 250, 0, 44) }, root)
+	local right = Make.frame({ Size = UDim2.new(1, -250, 1, -44), Position = UDim2.new(0, 250, 0, 44), Visible = false }, root)
 	local qTitle = Make.label({ Font = Enum.Font.GothamBold, TextSize = 12, Size = UDim2.new(1, -80, 0, 22) }, right)
 	Make.button({
 		Size = UDim2.fromOffset(70, 22),
@@ -3483,6 +3516,54 @@ local function nameColor(msg)
 	return Color3.fromHSV((seed * 37 % 360) / 360, 0.5, 1)
 end
 
+-- The server only sends the sender's Roblox user id reliably; name and picture are looked up from it
+local profiles = {}
+
+local function lookupProfile(userId) -- yields
+	local p = profiles[userId]
+	if p and (p.name or p.busy) then
+		while p.busy do
+			task.wait(0.2)
+		end
+		return p
+	end
+	p = { busy = true }
+	profiles[userId] = p
+	local players = game:GetService("Players")
+	pcall(function()
+		local data = HttpService:JSONDecode(game:HttpGet("https://users.roblox.com/v1/users/" .. userId))
+		p.name, p.display = data.name, data.displayName
+	end)
+	if not p.name then
+		pcall(function()
+			local player = players:GetPlayerByUserId(userId)
+			if player then
+				p.name, p.display = player.Name, player.DisplayName
+			else
+				p.name = players:GetNameFromUserIdAsync(userId)
+			end
+		end)
+	end
+	pcall(function()
+		p.image = players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+	end)
+	p.busy = false
+	return p
+end
+
+local function showProfile(msg, avatar, nameLabel)
+	task.spawn(function()
+		local p = lookupProfile(msg.userId)
+		if p.name then
+			msg.name = (p.display and p.display ~= p.name) and (p.display .. " (@" .. p.name .. ")") or p.name
+			nameLabel.Text = msg.name
+		end
+		if p.image then
+			avatar.Image = p.image
+		end
+	end)
+end
+
 App.pages.chat = function(root)
 	local gifPanel
 	pageHeader(root, T("Global Chat", "Global Sohbet"), T("Talk with everyone using NovaTunes", "NovaTunes kullanan herkesle konuş"))
@@ -3654,6 +3735,9 @@ local avatar = New("ImageLabel", {
 			LayoutOrder = 1,
 		}, info)
 		nm.TextColor3 = nameColor(msg)
+		if msg.userId then
+			showProfile(msg, avatar, nm)
+		end
 if msg.rank and msg.rank ~= "" then
 Make.label({
 Text = "[" .. tostring(msg.rank) .. "]",
@@ -3884,9 +3968,9 @@ App.pages.settings = function(root)
 
 	section(T("Appearance", "Görünüm"))
 	do
-		local right = row(T("Accent color", "Vurgu rengi"), nil, 192)
-		local box = Make.frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(192, 26) }, right)
-		List(box, 8, Enum.FillDirection.Horizontal)
+		local right = row(T("Accent color", "Vurgu rengi"), nil, 166)
+		local box = Make.frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(166, 26) }, right)
+		List(box, 3, Enum.FillDirection.Horizontal)
 		Make.button({
 			LayoutOrder = 0,
 			Size = UDim2.fromOffset(24, 24),
@@ -4064,13 +4148,9 @@ local function winSize()
 	local maxW, maxH = winLimits()
 	local w, h = Store.data.winW, Store.data.winH
 	if w <= 0 or h <= 0 then
-		if IS_MOBILE then
-			w, h = 600, 330
-		else
-			w, h = 780, 470
-		end
+		w, h = 587, 300 -- same as the loader window
 	end
-	return clamp(w, math.min(520, maxW), maxW), clamp(h, math.min(300, maxH), maxH)
+	return clamp(w, math.min(560, maxW), math.max(560, maxW)), clamp(h, math.min(300, maxH), maxH)
 end
 
 local function clampWinPos(x, y)
@@ -4098,7 +4178,7 @@ function App.openPage(id)
 	local frame = UI.frames[id]
 	if not frame then
 		frame = Make.frame({ Name = id, Size = UDim2.fromScale(1, 1), Visible = false }, UI.content)
-		Pad(frame, 14, 10, 8, 8)
+		Pad(frame, 8, 8, 6, 6)
 		UI.frames[id] = frame
 		local build = App.pages[id]
 		local ok, err = pcall(build, frame)
@@ -4149,8 +4229,7 @@ function App.setVisible(v)
 end
 
 local function buildHeader(win)
-	local header = Make.frame({ Name = "Header", Size = UDim2.new(1, -12, 0, HEADER_H - 4), Position = UDim2.fromOffset(6, 5), fill = "Panel", radius = 12, ClipsDescendants = true }, win)
-	Neon.border(header, 1.5)
+	local header = Make.frame({ Name = "Header", Size = UDim2.new(1, -14, 0, 32), Position = UDim2.fromOffset(7, 6), fill = "Panel", radius = 5, ClipsDescendants = true }, win)
 	local logo = Make.frame({ Size = UDim2.fromOffset(24, 24), Position = UDim2.new(0, 12, 0.5, -12), fill = "Accent", radius = 12 }, header)
 	Make.label({ Text = "🎵", TextSize = 13, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, logo)
 	Neon.text(Make.label({ Text = "NovaTunes", Font = Enum.Font.GothamBold, TextSize = 14, Position = UDim2.fromOffset(44, 0), Size = UDim2.fromOffset(90, HEADER_H) }, header))
@@ -4196,36 +4275,116 @@ local function buildHeader(win)
 end
 
 local function buildRail(win)
-	local rail = Make.scroll({
-		Name = "Rail",
-		Position = UDim2.fromOffset(6, HEADER_H + 5),
-		Size = UDim2.new(0, RAIL_W - 6, 1, -(HEADER_H + MINI_H + 10)),
-		ScrollBarThickness = 0,
-		fill = "Field",
-		radius = 12,
-		stroke = "Stroke",
-	}, win)
-	List(rail, 3)
-	Pad(rail, 4, 4, 4, 4)
-	local itemH = IS_MOBILE and 34 or 46
+	local panel = Make.frame({ Name = "Rail", Position = UDim2.fromOffset(7, 54), Size = UDim2.new(0, RAIL_W, 1, -61), fill = "Panel", radius = 5 }, win)
+	local head = Make.frame({ Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 0, 32), fill = "Accent", radius = 5 }, panel)
+	Make.label({ Text = "🎵  " .. T("Menu", "Menü"), Font = Enum.Font.GothamBold, TextSize = 14, color = "White", Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, head)
+	Make.frame({ Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 2), fill = "Stroke" }, panel)
+	local rail = Make.scroll({ Position = UDim2.fromOffset(1, 46), Size = UDim2.new(1, -2, 1, -48), ScrollBarThickness = 2 }, panel)
+	List(rail, 6)
+	Pad(rail, 5, 4, 5, 4)
 	for i, item in ipairs(navItems()) do
 		local btn = Make.button({
 			LayoutOrder = i,
-			Size = UDim2.new(1, 0, 0, itemH),
-			fill = "Panel",
-			radius = 10,
-			stroke = "Stroke",
+			Size = UDim2.new(1, 0, 0, 35),
+			fill = "Field",
+			radius = 5,
 			onClick = function()
 				App.openPage(item[1])
 			end,
 		}, rail)
-		local bar = Make.frame({ Size = UDim2.fromOffset(3, 26), Position = UDim2.new(0, 0, 0.5, -13), fill = "Accent", radius = 2, Visible = false }, btn)
-		bar.BackgroundColor3 = Color3.new(1, 1, 1)
-		Neon.fill(bar)
-		Make.label({ Text = item[2], TextSize = IS_MOBILE and 16 or 18, Position = UDim2.fromOffset(0, itemH / 2 - (IS_MOBILE and 16 or 19)), Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Center }, btn)
-		local name = Make.label({ Text = item[3], TextSize = 9, color = "Sub", Position = UDim2.new(0, 2, 1, -15), Size = UDim2.new(1, -4, 0, 12), TextXAlignment = Enum.TextXAlignment.Center }, btn)
+		local bar = Make.frame({ Size = UDim2.new(0, 3, 1, -10), Position = UDim2.fromOffset(0, 5), fill = "Accent", radius = 2, Visible = false }, btn)
+		Make.label({ Text = item[2], TextSize = 17, Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0, 28, 1, 0), TextXAlignment = Enum.TextXAlignment.Center }, btn)
+		local name = Make.label({ Text = item[3], Font = Enum.Font.GothamBold, TextSize = 13, color = "Sub", Position = UDim2.fromOffset(41, 0), Size = UDim2.new(1, -44, 1, 0) }, btn)
 		UI.railBtns[item[1]] = { btn = btn, bar = bar, name = name }
 	end
+end
+
+local function buildSide(win)
+	local panel = Make.frame({ Name = "Side", Position = UDim2.new(1, -(SIDE_W + 7), 0, 54), Size = UDim2.new(0, SIDE_W, 1, -61), fill = "Panel", radius = 5 }, win)
+	local head = Make.frame({ Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 0, 32), fill = "Accent", radius = 5 }, panel)
+	Make.label({ Text = "📃  Playlist", Font = Enum.Font.GothamBold, TextSize = 14, color = "White", Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -36, 1, 0) }, head)
+	Make.button({ Text = "🗑", Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -28, 0, 4), radius = 5, onClick = Player.clearQueue }, head)
+	local tabs = Make.frame({ Position = UDim2.fromOffset(4, 40), Size = UDim2.new(1, -8, 0, 20) }, panel)
+	List(tabs, 3, Enum.FillDirection.Horizontal)
+	local list = Make.scroll({ Position = UDim2.fromOffset(4, 64), Size = UDim2.new(1, -8, 1, -104), ScrollBarThickness = 2 }, panel)
+	List(list, 4)
+
+	local tab, chips, render = "queue", {}, nil
+	for i, c in ipairs({ { "queue", T("Queue", "Sıra") }, { "fav", T("Favs", "Favori") }, { "saved", T("Saved", "Kayıtlı") } }) do
+		chips[c[1]] = Make.button({
+			LayoutOrder = i,
+			Size = UDim2.new(1 / 3, -2, 1, 0),
+			Text = c[2],
+			TextSize = 11,
+			fill = "Field",
+			radius = 4,
+			onClick = function()
+				tab = c[1]
+				render()
+			end,
+		}, tabs)
+	end
+
+	render = function()
+		clear(list)
+		for id, chip in pairs(chips) do
+			chip.TextColor3 = id == tab and Theme.Accent2 or Theme.Sub
+		end
+		local tracks = tab == "queue" and Player.queue or tab == "fav" and Lists.favorites or Downloads.items
+		if #tracks == 0 then
+			Make.text({ Text = T("Nothing here yet.", "Henüz bir şey yok."), TextSize = 11, color = "Dim", TextXAlignment = Enum.TextXAlignment.Center }, list)
+			return
+		end
+		for i, t in ipairs(tracks) do
+			local current = Player.track and Player.track.id == t.id
+			local row = Make.button({
+				LayoutOrder = i,
+				Size = UDim2.new(1, -4, 0, 34),
+				fill = current and "Card" or "Field",
+				radius = 5,
+				onClick = function()
+					if tab == "queue" then
+						Player.playIndex(i)
+					else
+						Player.playTrack(t)
+					end
+				end,
+			}, list)
+			Make.label({ Text = tostring(t.title or "?"), Font = Enum.Font.GothamBold, TextSize = 11, color = current and "Accent2" or "Text", Position = UDim2.fromOffset(6, 2), Size = UDim2.new(1, -30, 0, 16) }, row)
+			Make.label({ Text = tostring(t.artist or ""), TextSize = 10, color = "Sub", Position = UDim2.fromOffset(6, 18), Size = UDim2.new(1, -30, 0, 13) }, row)
+			Make.button({ Text = tab == "queue" and "X" or "+", Size = UDim2.fromOffset(20, 20), Position = UDim2.new(1, -23, 0, 7), radius = 4, onClick = function()
+				if tab == "queue" then
+					Player.removeAt(i)
+				else
+					Player.enqueue(t)
+				end
+			end }, row)
+		end
+	end
+
+	local transport = Make.frame({ Position = UDim2.new(0, 4, 1, -36), Size = UDim2.new(1, -8, 0, 32) }, panel)
+	List(transport, 8, Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Center)
+	local function tbtn(order, text, onClick)
+		return Make.button({ LayoutOrder = order, Size = UDim2.fromOffset(36, 30), Text = text, TextSize = 14, fill = order == 2 and "Accent" or "Field", radius = 5, onClick = onClick }, transport)
+	end
+	tbtn(1, "⏮", function()
+		Player.prev()
+	end)
+	local play = tbtn(2, "▶", Player.togglePlay)
+	tbtn(3, "⏭", function()
+		Player.next(false)
+	end)
+	local function renderState()
+		play.Text = Player.loading and "…" or Player.playing and "⏸" or "▶"
+	end
+
+	render()
+	renderState()
+	onSignal(Player.onQueue, render)
+	onSignal(Player.onTrack, render)
+	onSignal(Player.onState, renderState)
+	onSignal(Lists.onChange, render)
+	onSignal(Downloads.onChange, render)
 end
 
 local function buildMini(win)
@@ -4384,7 +4543,7 @@ local function buildUI()
 		Visible = App.visible,
 	}, Gui)
 	UI.win = win
-	Neon.border(win, 2.5, true)
+	Neon.border(win, 2)
 	UI.scale = New("UIScale", { Scale = sc }, win)
 	UI.frames, UI.railBtns, UI.current = {}, {}, nil
 	local x2, y2 = clampWinPos(px, py)
@@ -4392,16 +4551,16 @@ local function buildUI()
 
 	UI.content = Make.frame({
 		Name = "Content",
-		Position = UDim2.fromOffset(RAIL_W + 6, HEADER_H + 5),
-		Size = UDim2.new(1, -(RAIL_W + 12), 1, -(HEADER_H + MINI_H + 10)),
+		Position = UDim2.fromOffset(RAIL_W + 10, 48),
+		Size = UDim2.new(1, -(RAIL_W + SIDE_W + 20), 1, -51),
 		ClipsDescendants = true,
 		fill = "Panel",
-		radius = 12,
-		stroke = "Stroke",
+		radius = 5,
 	}, win)
 	buildHeader(win)
 	buildRail(win)
-	buildMini(win)
+	buildSide(win)
+	Make.frame({ Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 3), fill = "Accent" }, win)
 	buildGrip(win)
 	UI.fab = buildFab()
 	UI.fab.Visible = not App.visible
