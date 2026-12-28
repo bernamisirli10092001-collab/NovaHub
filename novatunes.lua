@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.7.0                                              ║
+	║  NovaTunes v0.7.1                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.7.0  (favorites + playlists)                        ║
+	║  New in v0.7.1  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.7.0"
+local NT_VERSION = "v0.7.1"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -2634,6 +2634,80 @@ do
 	end
 end
 
+-- ─── NEON (NovaHub style: cycling accent, sliding light band, soft halo) ───
+local Neon = { list = setmetatable({}, { __mode = "k" }) }
+do
+	local function band(floor)
+		return NumberSequence.new({
+			NumberSequenceKeypoint.new(0, floor),
+			NumberSequenceKeypoint.new(0.3, floor),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.7, floor),
+			NumberSequenceKeypoint.new(1, floor),
+		})
+	end
+
+	function Neon.fill(obj)
+		Theme.bind(obj, "BackgroundColor3", "Accent")
+		Neon.list[New("UIGradient", { Transparency = band(0.45) }, obj)] = true
+		return obj
+	end
+
+	function Neon.text(label)
+		return Theme.bind(label, "TextColor3", "Accent")
+	end
+
+	function Neon.line(parent, size, position)
+		local f = New("Frame", { BorderSizePixel = 0, Size = size, Position = position or UDim2.new() }, parent)
+		return Neon.fill(f)
+	end
+
+	local function edge(obj, thickness, transparency)
+		local stroke = New("UIStroke", { Thickness = thickness, Transparency = transparency, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
+		Theme.bind(stroke, "Color", "Accent")
+		return stroke
+	end
+
+	-- halo: a wider, faint edge just inside (only for frames without a list layout)
+	function Neon.border(obj, thickness, halo)
+		local old = obj:FindFirstChildOfClass("UIStroke")
+		if old then
+			old:Destroy()
+		end
+		Neon.list[New("UIGradient", { Transparency = band(0.35) }, edge(obj, thickness or 2, 0))] = true
+		if halo then
+			local inner = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 1, -6), Position = UDim2.fromOffset(3, 3) }, obj)
+			local corner = obj:FindFirstChildOfClass("UICorner")
+			if corner then
+				New("UICorner", { CornerRadius = corner.CornerRadius }, inner)
+			end
+			edge(inner, 3, 0.82)
+		end
+		return obj
+	end
+
+	local last = 0
+	local connection
+	connection = game:GetService("RunService").Heartbeat:Connect(function()
+		if not App.alive then
+			connection:Disconnect()
+			return
+		end
+		local now = os.clock()
+		if not App.visible or now - last < 0.07 then
+			return
+		end
+		last = now
+		local offset = Vector2.new((now * 0.45) % 1.6 - 0.8, 0)
+		for g in pairs(Neon.list) do
+			g.Offset = offset
+		end
+		if Store.data.rainbow ~= false then
+			Theme.cycle(Color3.fromHSV((now * 0.06) % 1, 0.7, 1))
+		end
+	end)
+end
+
 -- ─── PAGE HELPERS ───
 local HEADER_H = IS_MOBILE and 38 or 44
 local MINI_H = IS_MOBILE and 52 or 58
@@ -2865,80 +2939,6 @@ do
 			end,
 		}, box)
 	end
-end
-
--- ─── NEON (NovaHub style: cycling accent, sliding light band, soft halo) ───
-local Neon = { list = setmetatable({}, { __mode = "k" }) }
-do
-	local function band(floor)
-		return NumberSequence.new({
-			NumberSequenceKeypoint.new(0, floor),
-			NumberSequenceKeypoint.new(0.3, floor),
-			NumberSequenceKeypoint.new(0.5, 0),
-			NumberSequenceKeypoint.new(0.7, floor),
-			NumberSequenceKeypoint.new(1, floor),
-		})
-	end
-
-	function Neon.fill(obj)
-		Theme.bind(obj, "BackgroundColor3", "Accent")
-		Neon.list[New("UIGradient", { Transparency = band(0.45) }, obj)] = true
-		return obj
-	end
-
-	function Neon.text(label)
-		return Theme.bind(label, "TextColor3", "Accent")
-	end
-
-	function Neon.line(parent, size, position)
-		local f = New("Frame", { BorderSizePixel = 0, Size = size, Position = position or UDim2.new() }, parent)
-		return Neon.fill(f)
-	end
-
-	local function edge(obj, thickness, transparency)
-		local stroke = New("UIStroke", { Thickness = thickness, Transparency = transparency, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
-		Theme.bind(stroke, "Color", "Accent")
-		return stroke
-	end
-
-	-- halo: a wider, faint edge just inside (only for frames without a list layout)
-	function Neon.border(obj, thickness, halo)
-		local old = obj:FindFirstChildOfClass("UIStroke")
-		if old then
-			old:Destroy()
-		end
-		Neon.list[New("UIGradient", { Transparency = band(0.35) }, edge(obj, thickness or 2, 0))] = true
-		if halo then
-			local inner = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 1, -6), Position = UDim2.fromOffset(3, 3) }, obj)
-			local corner = obj:FindFirstChildOfClass("UICorner")
-			if corner then
-				New("UICorner", { CornerRadius = corner.CornerRadius }, inner)
-			end
-			edge(inner, 3, 0.82)
-		end
-		return obj
-	end
-
-	local last = 0
-	local connection
-	connection = game:GetService("RunService").Heartbeat:Connect(function()
-		if not App.alive then
-			connection:Disconnect()
-			return
-		end
-		local now = os.clock()
-		if not App.visible or now - last < 0.07 then
-			return
-		end
-		last = now
-		local offset = Vector2.new((now * 0.45) % 1.6 - 0.8, 0)
-		for g in pairs(Neon.list) do
-			g.Offset = offset
-		end
-		if Store.data.rainbow ~= false then
-			Theme.cycle(Color3.fromHSV((now * 0.06) % 1, 0.7, 1))
-		end
-	end)
 end
 
 -- A song row. mode: "search" | "queue" | "library" | "fav" | "plist"
@@ -4179,7 +4179,6 @@ local function buildHeader(win)
 			App.setVisible(false)
 		end)
 	end)
-	Make.frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), fill = "Stroke" }, header)
 
 	dragger(header, {
 		onStart = function()
@@ -4206,9 +4205,9 @@ local function buildRail(win)
 		radius = 12,
 		stroke = "Stroke",
 	}, win)
-	List(rail, 5)
-	Pad(rail, 4, 6, 4, 6)
-	local itemH = IS_MOBILE and 44 or 52
+	List(rail, 3)
+	Pad(rail, 4, 4, 4, 4)
+	local itemH = IS_MOBILE and 34 or 46
 	for i, item in ipairs(navItems()) do
 		local btn = Make.button({
 			LayoutOrder = i,
