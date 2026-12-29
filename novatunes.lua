@@ -1,9 +1,9 @@
 --[[
 	╔════════════════════════════════════════════════════════════════╗
-	║  NovaTunes v0.9.3                                              ║
+	║  NovaTunes v0.11.0                                              ║
 	║  Search · Player · Downloads · Global Chat · GIFs              ║
 	╠════════════════════════════════════════════════════════════════╣
-	║  New in v0.9.3  (favorites + playlists)                        ║
+	║  New in v0.11.0  (favorites + playlists)                        ║
 	║  • Heart on every song, own playlists, play all, save queue    ║
 	╠════════════════════════════════════════════════════════════════╣
 	║  v0.4.0  (playback + downloads)                         ║
@@ -25,7 +25,7 @@
 	╚════════════════════════════════════════════════════════════════╝
 ]]
 
-local NT_VERSION = "v0.9.3"
+local NT_VERSION = "v0.11.0"
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 -- Running it twice replaces the old copy instead of stacking two windows
@@ -2722,76 +2722,6 @@ do
 		end
 	end
 
-	-- video: converted like the MP3, kept in NovaTunes/videos; the file type is read from its header
-	local videoDir = Config.folder .. "/videos"
-	local vjobs = {}
-	local function videoKind(data)
-		if type(data) ~= "string" or #data < 65536 then
-			return nil
-		end
-		if data:sub(1, 4) == "\26\69\223\163" then
-			return "webm"
-		end
-		if data:sub(5, 8) == "ftyp" then
-			return "mp4"
-		end
-		return nil
-	end
-	function Player.videoResolver(track) -- yields; returns a file path or nil, message
-		if not canSave() then
-			return nil, T("This executor cannot save files.", "Bu executor dosya kaydedemiyor.")
-		end
-		local id = tostring(track.id)
-		pcall(function()
-			if not isfolder(videoDir) then
-				ensureDirs()
-				makefolder(videoDir)
-			end
-		end)
-		for _, ext in ipairs({ "webm", "mp4" }) do
-			if exists(videoDir .. "/" .. id .. "." .. ext) then
-				return videoDir .. "/" .. id .. "." .. ext
-			end
-		end
-		if vjobs[id] then
-			while vjobs[id] and not vjobs[id].done and App.alive do
-				task.wait(0.3)
-			end
-			return vjobs[id] and vjobs[id].path, vjobs[id] and vjobs[id].err
-		end
-		local job = { done = false }
-		vjobs[id] = job
-		local ok, err = pcall(function()
-			local link, why = convert(track.url or ("https://youtu.be/" .. id), function(v)
-				Downloads.active["v" .. id] = { title = "🎬 " .. tostring(track.title or "?"), progress = v * 0.9 }
-				Downloads.onChange:Fire()
-			end, genv.NT_VIDEO_FORMAT or "360")
-			if not link then
-				job.err = why
-				return
-			end
-			local data = Env.get(link)
-			local kind = videoKind(data)
-			if not kind then
-				job.err = T("The converter did not return a video file.", "Dönüştürücü video dosyası vermedi.")
-				return
-			end
-			writefile(videoDir .. "/" .. id .. "." .. kind, data)
-			job.path = videoDir .. "/" .. id .. "." .. kind
-		end)
-		if not ok then
-			warn("[NovaTunes] video: " .. tostring(err))
-			job.err = T("The video download failed.", "Video indirilemedi.")
-		end
-		job.done = true
-		Downloads.active["v" .. id] = nil
-		Downloads.onChange:Fire()
-		task.delay(1, function()
-			vjobs[id] = nil
-		end)
-		return job.path, job.err
-	end
-
 	Player.resolver = function(track)
 		if not canSave() then
 			App.notify(T("This executor cannot save or play files.", "Bu executor dosya kaydedemiyor veya çalamıyor."), "err")
@@ -2940,6 +2870,7 @@ end
 
 -- ─── ENGINE: EXTRAS (audio effects, Roblox ids, other sources, local files) ───
 local Audio = { muted = false }
+local Video = { base = genv.NT_VIDEO_API, key = genv.NT_VIDEO_KEY } -- address of the NovaTunes video server
 do
 	local muted = {}
 	local function mute(o)
@@ -3140,6 +3071,115 @@ do
 		return out
 	end
 	Audio.localDir = localDir
+
+	-- ─── VIDEO: the server prepares the whole video as one small WebM file; it is downloaded once and played ───
+	local videoDir = Config.folder .. "/videos"
+
+	function Video.available()
+		return type(Video.base) == "string" and Video.base:match("^https://%S+$") ~= nil and Env.hasFs and Env.hasFolders and Env.customAsset ~= nil
+	end
+
+	local function isWebm(data)
+		return type(data) == "string" and #data > 1000 and data:sub(1, 4) == "\26\69\223\163"
+	end
+
+	-- frames = { VideoFrame }; fail(message) is called if it cannot go on; returns stop()
+	function Video.start(track, frames, fail)
+		local alive = true
+		local path
+		local id = tostring(track.id)
+		local frame = frames[1]
+
+		local function url(tail)
+			local u = (Video.base:gsub("/+$", "")) .. "/v/" .. id .. "/" .. tail
+			if type(Video.key) == "string" and Video.key ~= "" then
+				u ..= "?key=" .. Net.enc(Video.key)
+			end
+			return u
+		end
+
+		local function stop()
+			alive = false
+			if path and type(delfile) == "function" then
+				pcall(delfile, path)
+			end
+			path = nil
+		end
+
+		local function giveUp(message)
+			stop()
+			fail(message)
+		end
+
+		task.spawn(function()
+			local ok, body = pcall(Env.get, url("info"))
+			if not alive then
+				return
+			end
+			local info = ok and Net.decode(body)
+			if ok and body == "video too long" then
+				return giveUp(T("This video is too long for the video player.", "Bu video, video oynatıcı için çok uzun."))
+			end
+			if type(info) ~= "table" or not tonumber(info.duration) then
+				return giveUp(T("The video server did not answer. Check NT_VIDEO_API and the key.", "Video sunucusu cevap vermedi. NT_VIDEO_API adresini ve anahtarı kontrol et."))
+			end
+			local ok2, data = pcall(Env.get, url("full.webm")) -- waits until the server has it ready
+			if not alive then
+				return
+			end
+			if not ok2 or not isWebm(data) then
+				return giveUp(T("The video could not be downloaded.", "Video indirilemedi."))
+			end
+			pcall(function()
+				if not isfolder(Config.folder) then
+					makefolder(Config.folder)
+				end
+				if not isfolder(videoDir) then
+					makefolder(videoDir)
+				end
+			end)
+			local file = videoDir .. "/" .. id .. ".webm"
+			if not pcall(writefile, file, data) then
+				return giveUp(T("Could not save the video file.", "Video dosyası kaydedilemedi."))
+			end
+			path = file
+			local made, asset = pcall(Env.customAsset, file)
+			if not (made and asset) then
+				return giveUp(T("The video could not be opened.", "Video açılamadı."))
+			end
+			frame.Video = asset
+			local waited = 0
+			while alive and not frame.IsLoaded and waited < 10 do
+				task.wait(0.1)
+				waited += 0.1
+			end
+			if not alive then
+				return
+			end
+			if not frame.IsLoaded then
+				return giveUp(T("Roblox could not play the video file. Audio keeps playing.", "Roblox video dosyasını oynatamadı. Ses çalmaya devam ediyor."))
+			end
+			frame.Visible = true
+			while alive and App.alive do
+				local s = Player.sound
+				if s and Player.track == track then
+					local want = s.TimePosition
+					if math.abs(frame.TimePosition - want) > 0.7 then
+						frame.TimePosition = want
+					end
+					pcall(function()
+						if Player.playing and not frame.Playing then
+							frame:Play()
+						elseif not Player.playing and frame.Playing then
+							frame:Pause()
+						end
+					end)
+				end
+				task.wait(0.25)
+			end
+		end)
+		return stop
+	end
 
 	-- turns the track data of a chat message into a NovaTunes track (nil when it cannot be played here)
 	function Chat.sharedTrack(t)
@@ -3695,16 +3735,25 @@ App.pages.player = function(root)
 	onSignal(Player.onTrack, renderFav)
 	onSignal(Lists.onChange, renderFav)
 
-	local vf = New("VideoFrame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Volume = 0, Looped = false, Visible = false, ZIndex = 3 }, cover)
-	Corner(vf, 5)
-	local videoBtn
-	local videoGen = 0
+	local frames = {}
+	for i = 1, 1 do
+		frames[i] = New("VideoFrame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Volume = 0, Looped = false, Visible = false, ZIndex = 3 }, cover)
+		Corner(frames[i], 5)
+	end
+	local stopVideo
+	local videoOn = false
 	local function hideVideo()
-		videoGen += 1
-		pcall(function()
-			vf:Pause()
-		end)
-		vf.Visible = false
+		videoOn = false
+		if stopVideo then
+			stopVideo()
+			stopVideo = nil
+		end
+		for _, f in ipairs(frames) do
+			pcall(function()
+				f:Pause()
+			end)
+			f.Visible = false
+		end
 		cover.Size = UDim2.new(1, -8, 0, 110)
 	end
 	local function showVideo()
@@ -3712,55 +3761,36 @@ App.pages.player = function(root)
 		if not track then
 			return
 		end
-		if track.rbxId or track.path or not Player.videoResolver then
+		if track.rbxId or track.path then
 			App.notify(T("Video is only available for online songs.", "Video yalnızca çevrimiçi şarkılarda var."), "warn")
 			return
 		end
-		videoGen += 1
-		local gen = videoGen
+		if (track.source and track.source ~= "youtube") or #tostring(track.id) ~= 11 then
+			App.notify(T("Video works for YouTube songs only.", "Video yalnızca YouTube şarkılarında çalışır."), "warn")
+			return
+		end
+		if not Video.available() then
+			App.notify(T("Set getgenv().NT_VIDEO_API to your video server address first.", "Önce getgenv().NT_VIDEO_API ile video sunucu adresini ayarla."), "warn")
+			return
+		end
+		hideVideo()
+		videoOn = true
+		cover.Size = UDim2.new(1, -8, 0, 168)
 		App.notify(T("Preparing the video…", "Video hazırlanıyor…"), "info")
-		task.spawn(function()
-			local path, err = Player.videoResolver(track)
-			if gen ~= videoGen or Player.track ~= track or not App.alive then
-				return
+		stopVideo = Video.start(track, frames, function(message)
+			if videoOn then
+				hideVideo()
+				App.notify(message, "err")
 			end
-			local ok, asset = false, nil
-			if path then
-				ok, asset = pcall(Env.customAsset, path)
-			end
-			if not (ok and asset) then
-				App.notify(err or T("The video could not be opened.", "Video açılamadı."), "err")
-				return
-			end
-			cover.Size = UDim2.new(1, -8, 0, 168)
-			vf.Video = asset
-			vf.Visible = true
-			local s = Player.sound
-			vf.TimePosition = s and s.TimePosition or 0
-			if Player.playing then
-				vf:Play()
-			end
-			task.delay(12, function()
-				if gen == videoGen and vf.Visible and not vf.IsLoaded then
-					hideVideo()
-					local kind = tostring(path):match("%.(%w+)$") or "?"
-					local size = 0
-					pcall(function()
-						size = #readfile(path)
-					end)
-					App.notify(string.format(T("Roblox could not play this %s video (%d KB). Audio keeps playing.", "Roblox bu %s videosunu (%d KB) oynatamadı. Ses çalmaya devam ediyor."), kind, size // 1024), "err")
-					warn("[NovaTunes] video not playable: " .. tostring(path))
-				end
-			end)
 		end)
 	end
-	videoBtn = Make.button({
+	Make.button({
 		LayoutOrder = 3,
 		Size = UDim2.fromOffset(34, 26),
 		Text = "🎬",
 		radius = 13,
 		onClick = function()
-			if vf.Visible then
+			if videoOn then
 				Store.set("video", false)
 				hideVideo()
 			else
@@ -3775,23 +3805,7 @@ App.pages.player = function(root)
 			showVideo()
 		end
 	end)
-	onSignal(Player.onState, function()
-		if vf.Visible then
-			pcall(function()
-				if Player.playing then
-					vf:Play()
-				else
-					vf:Pause()
-				end
-			end)
-		end
-	end)
-	onSignal(Player.onProgress, function()
-		local s = Player.sound
-		if vf.Visible and s and Player.playing and math.abs(vf.TimePosition - s.TimePosition) > 0.8 then
-			vf.TimePosition = s.TimePosition
-		end
-	end)
+	AppJan:add({ Disconnect = hideVideo })
 
 	local seekWrap = Make.frame({ Size = UDim2.new(1, -8, 0, 32), LayoutOrder = 4 }, left)
 	local seek = Widgets.slider(seekWrap, {
